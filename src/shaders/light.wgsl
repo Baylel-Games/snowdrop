@@ -1,0 +1,164 @@
+// Everything that happens after the slices are drawn, in full-screen passes over the low-res picture:
+//   fs_lamps   1/8 size: the largest light scale of any lamp pixel in each 8 x 8 block
+//   fs_spread  1/8 size: the same, spread two blocks out, so one read tells a pixel whether a lamp is in reach
+//   fs_light   the lighting, outline, lamp halo, ground and ground shadow of the skill's lightStack, per pixel
+
+struct Globals {
+  view: vec4<f32>,     // width, height, squash, unused
+  cam: vec4<f32>,      // centre x, y, cos, sin of the camera turn
+  light: vec4<f32>,    // light direction x, y on screen, outline on, lighting on
+  ground: vec4<f32>,   // 0 flat colour / 1 city streets, street pitch x, y, unused
+  ground2: vec4<f32>,  // block width, height, unused
+  bg: vec4<f32>,       // flat ground colour 0..255
+  world: vec4<f32>,    // world width, height
+  blink: array<vec4<f32>, 128>,
+}
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var colour_tex: texture_2d<f32>;
+@group(0) @binding(2) var info_tex: texture_2d<u32>;
+@group(0) @binding(3) var lamp_tex: texture_2d<u32>;
+
+const LAMP: u32 = 4u;
+const SHADOW: u32 = 8u;
+const OBJECT: u32 = 16u;
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+  return vec4<f32>(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+fn info_at(p: vec2<i32>) -> vec2<u32> {
+  let size = vec2<i32>(textureDimensions(info_tex));
+  if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) { return vec2<u32>(0u); }
+  return textureLoad(info_tex, p, 0).rg;
+}
+fn height_at(p: vec2<i32>) -> i32 { return i32(info_at(p).r); }
+fn is_object(p: vec2<i32>) -> bool { return (info_at(p).g & OBJECT) != 0u; }
+
+@fragment
+fn fs_lamps(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  let base = vec2<i32>(pos.xy) * 8;
+  var k = 0u;
+  for (var y = 0; y < 8; y++) {
+    for (var x = 0; x < 8; x++) {
+      let i = info_at(base + vec2<i32>(x, y));
+      if ((i.g & LAMP) != 0u) { k = max(k, i.g & 3u); }
+    }
+  }
+  return vec4<u32>(k, 0u, 0u, 0u);
+}
+
+@fragment
+fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  let p = vec2<i32>(pos.xy);
+  let size = vec2<i32>(textureDimensions(lamp_tex));
+  var k = 0u;
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let q = p + vec2<i32>(x, y);
+      if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
+      k = max(k, textureLoad(lamp_tex, q, 0).r);
+    }
+  }
+  return vec4<u32>(k, 0u, 0u, 0u);
+}
+
+fn px(v: vec3<f32>) -> vec3<f32> { return floor(clamp(v, vec3<f32>(0.0), vec3<f32>(255.0)) + 0.5); }
+
+// The ground under a screen pixel, 0..255: one flat colour, or city blocks and streets drawn from the world position.
+fn ground_at(p: vec2<f32>) -> vec3<f32> {
+  if (g.ground.x < 0.5) { return g.bg.rgb; }
+  let r = vec2<f32>(p.x - g.view.x * 0.5, (p.y - g.view.y * 0.5) / g.view.z);
+  let w = floor(g.cam.xy + vec2<f32>(r.x * g.cam.z + r.y * g.cam.w, -r.x * g.cam.w + r.y * g.cam.z));
+  if (w.x < 0.0 || w.y < 0.0 || w.x >= g.world.x || w.y >= g.world.y) { return vec3<f32>(16.0, 19.0, 25.0); }
+  let pitch = g.ground.yz;
+  let block = g.ground2.xy;
+  let l = w - floor(w / pitch) * pitch;
+  if (l.x < block.x && l.y < block.y) {
+    let edge = l.x < 2.0 || l.y < 2.0 || l.x >= block.x - 2.0 || l.y >= block.y - 2.0;
+    if (edge) { return vec3<f32>(74.0, 80.0, 94.0); }
+    let tile = (i32(l.x) % 16 == 0) || (i32(l.y) % 16 == 0);
+    return select(vec3<f32>(52.0, 57.0, 70.0), vec3<f32>(46.0, 51.0, 63.0), tile);
+  }
+  var road = vec3<f32>(30.0, 34.0, 42.0);
+  let across = l.y - block.y - (pitch.y - block.y) * 0.5;          // distance from the middle of the east-west street
+  if (l.y >= block.y && abs(across) < 1.0 && i32(w.x) % 24 < 12) { road = vec3<f32>(120.0, 112.0, 84.0); }
+  let along = l.x - block.x - (pitch.x - block.x) * 0.4;           // parking line on the north-south street
+  if (l.x >= block.x && l.y < block.y && abs(along) < 1.0) { road = vec3<f32>(58.0, 62.0, 72.0); }
+  return road;
+}
+
+@fragment
+fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let p = vec2<i32>(pos.xy);
+  let me = info_at(p);
+  let object = (me.g & OBJECT) != 0u;
+  let lamp = (me.g & LAMP) != 0u;
+  let lit = g.light.w > 0.5;
+  var colour = textureLoad(colour_tex, p, 0).rgb * 255.0;
+  var outline = false;
+
+  if (object) {
+    if (lit && !lamp) {
+      let k = i32(me.g & 3u);
+      let h = i32(me.r);
+      let lx = g.light.x;
+      let ly = g.light.y;
+      let wx = abs(lx);
+      var sx = 0;
+      if (lx > 0.2) { sx = 1; } else if (lx < -0.2) { sx = -1; }
+      var f = 1.0;
+      if (height_at(p + vec2<i32>(0, -1)) > h) { f = 0.82 + 0.3 * ly; }               // wall: lit from the front, dim from behind
+      if (sx != 0) {
+        let toward = height_at(p + vec2<i32>(sx * 2 * k, 0));
+        let away = height_at(p - vec2<i32>(sx * 2 * k, 0));
+        if (toward >= h + 2 * k) { f *= 1.0 - 0.38 * wx; }                             // in the shade of something taller
+        else if (toward < h - k) { f *= 1.0 + 0.28 * wx; }                             // edge facing the light
+        if (away < h - k && toward >= h - k) { f *= 1.0 - 0.16 * wx; }                 // edge facing away
+      }
+      if (ly < -0.2 && height_at(p + vec2<i32>(0, -3 * k)) > h + 4 * k) { f *= 1.0 + 0.3 * ly; }   // shadow from a taller part behind
+      if (ly > 0.2 && height_at(p + vec2<i32>(0, 3 * k)) > h + k) { f *= 1.0 - 0.3 * ly; }         // or from one in front
+      f *= 0.92;
+      colour = px(colour * f * vec3<f32>(0.95, 1.0, 1.06));
+    }
+  } else if (g.light.z > 0.5) {
+    outline = is_object(p + vec2<i32>(-1, 0)) || is_object(p + vec2<i32>(1, 0)) || is_object(p + vec2<i32>(0, -1)) || is_object(p + vec2<i32>(0, 1));
+  }
+
+  // halo: every lamp pixel within reach adds a little of its colour
+  var acc = vec3<f32>(0.0);
+  if (lit) {
+    let reach = 4 * i32(textureLoad(lamp_tex, p / 8, 0).r);
+    for (var dy = -reach; dy <= reach; dy++) {
+      for (var dx = -reach; dx <= reach; dx++) {
+        let q = p + vec2<i32>(dx, dy);
+        let i = info_at(q);
+        if ((i.g & LAMP) == 0u) { continue; }
+        let kq = f32(i.g & 3u);
+        let rr = 4.0 * kq + 0.3;
+        let d = length(vec2<f32>(f32(dx), f32(dy)));
+        if (d > rr || d == 0.0) { continue; }
+        let w = 1.0 - d / rr;
+        acc += textureLoad(colour_tex, q, 0).rgb * 255.0 * (w * w * 0.085 / (kq * kq));
+      }
+    }
+  }
+  let m = max(acc.r, max(acc.g, acc.b));
+  let ground = ground_at(pos.xy);
+
+  var out = ground;
+  if (object) {
+    out = colour;
+    if (m >= 3.0 && !lamp) { out = px(colour + acc); }
+  } else if (outline) {
+    out = vec3<f32>(6.0, 8.0, 14.0);
+    if (m >= 3.0) { out = px(out + acc); }
+  } else if (m >= 3.0) {
+    let a = floor(min(170.0, m * 1.5) + 0.5) / 255.0;                                  // a translucent glow over the ground
+    out = px(acc / m * 255.0) * a + ground * (1.0 - a);
+  } else if ((me.g & SHADOW) != 0u) {
+    out = ground * (1.0 - 120.0 / 255.0);
+  }
+  return vec4<f32>(out / 255.0, 1.0);
+}
+
