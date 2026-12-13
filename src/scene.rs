@@ -3,7 +3,7 @@
 //! `emit_object` is the skill's `drawStack` without the drawing: it walks the body and its moving parts slice by
 //! slice and writes one `Instance` for each. The GPU does the rest.
 
-use crate::assets::{Assets, ObjectDef, Sheet};
+use crate::assets::{Assets, ObjectDef, Sheet, Solid};
 use crate::effects::{Burst, Effects, Emitter};
 use crate::render::{flash_flags, Instance, SpriteInstance, DEPTH_RANGE, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
 use std::f32::consts::PI;
@@ -82,6 +82,8 @@ pub struct Object {
     pub sway: Option<f32>,
     /// Hit flash: 0 as painted, 1 all white (in 63 steps). Game code sets it and lets it fall back to 0.
     pub flash: f32,
+    /// What cannot be walked through, instead of what its `ObjectDef` gives (`None` leaves it to the def).
+    pub solid: Option<Solid>,
 }
 
 /// A flat sprite: a character (or anything else drawn as one upright picture) standing at a point on the ground.
@@ -210,7 +212,7 @@ pub fn facing(dir: [f32; 2]) -> f32 {
 impl Scene {
     /// One object standing where the skill's viewer puts it, for comparing pictures.
     pub fn single(def: usize, pos: [f32; 2], turn: f32, time: f32) -> Scene {
-        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0 }];
+        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None }];
         Scene { time, ..Scene::new(objects, [0.0, 0.0], None, Effects::default()) }
     }
 
@@ -257,6 +259,7 @@ impl Scene {
                     motion: Motion::Still,
                     sway: Some(1.0),
                     flash: 0.0,
+                    solid: None,
                 });
             }
         }
@@ -271,6 +274,7 @@ impl Scene {
             motion: Motion::Circle { centre: [world[0] * 0.5, world[1] * 0.5], radius: world[1].min(600.0) * 0.3, speed: 0.08 },
             sway: Some(0.0),
             flash: 0.0,
+            solid: None,
         });
         let mut scene = Scene { pusher_object, ..Scene::new(objects, world, None, Effects::new(&assets.sprites)) };
         scene.update(0.0);
@@ -305,6 +309,7 @@ impl Scene {
                             motion: Motion::Still,
                             sway: None,
                             flash: 0.0,
+                            solid: None,
                         });
                     }
                 }
@@ -322,6 +327,7 @@ impl Scene {
                             motion: Motion::Travel { vel: [dir * 46.0, 0.0] },
                             sway: None,
                             flash: 0.0,
+                            solid: None,
                         });
                     }
                 }
@@ -336,6 +342,7 @@ impl Scene {
                         motion: Motion::Still,
                         sway: None,
                         flash: 0.0,
+                        solid: None,
                     });
                 }
                 for i in 0..2 {
@@ -349,6 +356,7 @@ impl Scene {
                         motion: Motion::Patrol { x: ox + block[0] + 54.0, y0: oy + 26.0, y1: oy + block[1] - 26.0, speed: 14.0, offset: i as f32 + rng.f() * 0.6 },
                         sway: None,
                         flash: 0.0,
+                        solid: None,
                     });
                 }
             }
@@ -366,6 +374,7 @@ impl Scene {
                 motion: Motion::Travel { vel: [d[0] / len * speed, d[1] / len * speed] },
                 sway: None,
                 flash: 0.0,
+                solid: None,
             }
         };
         let ground = objects.len();
@@ -788,5 +797,85 @@ impl Scene {
             });
         }
         seen
+    }
+}
+
+/// Where the fight test's cast stands.
+pub struct Arena {
+    pub player: [f32; 2],
+    pub dummy: [f32; 2],
+    /// Index of the solid object the script runs the player into.
+    pub wall: usize,
+}
+
+impl Scene {
+    /// A small arena on bare ground for `game::Game`: something solid to run into north of the player (a shrine
+    /// if there is one, otherwise an apartment), open ground east of it for the fight, and round that whatever
+    /// field objects exist: a fence, rocks, trees, a lantern, banners, and grass and pampas to wade through.
+    /// With none of those (the city's objects only) it gets parked cars and apartments instead. Objects whose art
+    /// names no solid part but plainly are solid get their footprint as one.
+    pub fn fight_test(assets: &Assets, seed: u64) -> Result<(Scene, Arena), String> {
+        let world = [720.0f32, 560.0];
+        let c = [world[0] * 0.5, world[1] * 0.5];
+        let mut rng = Rng(seed.max(1));
+        let mut objects: Vec<Object> = Vec::new();
+        let put = |objects: &mut Vec<Object>, rng: &mut Rng, id: &str, at: [f32; 2], turn: f32, solid: bool| -> bool {
+            let Some(def) = assets.def(id) else { return false };
+            let d = &assets.defs[def];
+            objects.push(Object {
+                def,
+                paint: rng.below(d.paints.len()),
+                pos: [c[0] + at[0], c[1] + at[1]],
+                turn,
+                alt: 0.0,
+                phase: rng.f() * 4.0,
+                motion: Motion::Still,
+                sway: None,
+                flash: 0.0,
+                solid: if solid && d.solid.is_none() { Some(d.footprint()) } else { None },
+            });
+            true
+        };
+        if !(put(&mut objects, &mut rng, "shrine", [0.0, -70.0], 0.0, true) || put(&mut objects, &mut rng, "apartment", [0.0, -70.0], 0.0, true)) {
+            return Err("the fight test needs an object called shrine or apartment".to_string());
+        }
+        for k in -2..=2 {
+            put(&mut objects, &mut rng, "fence", [k as f32 * 32.0, 100.0], 0.0, false);
+        }
+        for at in [[-70.0, -30.0], [-112.0, 52.0], [236.0, 96.0]] {
+            let turn = rng.f() * 2.0 * PI;
+            put(&mut objects, &mut rng, "rock", at, turn, false);
+        }
+        put(&mut objects, &mut rng, "maple", [-150.0, -92.0], 0.0, false);
+        put(&mut objects, &mut rng, "maple", [250.0, -40.0], 1.0, false);
+        put(&mut objects, &mut rng, "pine", [190.0, -116.0], 0.0, false);
+        put(&mut objects, &mut rng, "pine", [-176.0, 112.0], 2.0, false);
+        put(&mut objects, &mut rng, "lantern", [-44.0, -62.0], 0.0, false);
+        put(&mut objects, &mut rng, "banner", [-64.0, -104.0], 0.0, false);
+        put(&mut objects, &mut rng, "banner", [64.0, -104.0], 0.0, false);
+        put(&mut objects, &mut rng, "torii", [0.0, 150.0], 0.0, false);
+        if assets.def("grass").is_none() && assets.def("rock").is_none() {
+            for at in [[-90.0, -20.0], [-96.0, 64.0], [226.0, 80.0]] {
+                put(&mut objects, &mut rng, "car", at, 0.0, true);
+            }
+            for at in [[-150.0, -92.0], [190.0, -116.0]] {
+                put(&mut objects, &mut rng, "apartment", at, 0.0, true);
+            }
+        }
+        // grass over the fighting ground (the run at the wall stays bare, to be seen clearly), pampas at its ends
+        for j in 0..20 {
+            for i in 0..45 {
+                let at = [-212.0 + (i as f32 + rng.f() * 0.8) * 10.0, -30.0 + (j as f32 + rng.f() * 0.8) * 9.0];
+                let turn = rng.f() * 2.0 * PI;
+                put(&mut objects, &mut rng, "grass", at, turn, false);
+            }
+        }
+        for at in [[-204.0, -58.0], [-196.0, -50.0], [-214.0, -46.0], [214.0, 30.0], [222.0, 40.0], [208.0, 44.0], [-190.0, 150.0], [150.0, 162.0], [160.0, 170.0]] {
+            put(&mut objects, &mut rng, "pampas", at, 0.0, false);
+        }
+        let arena = Arena { player: c, dummy: [c[0] + 90.0, c[1] + 30.0], wall: 0 };
+        let mut scene = Scene { focus: arena.player, ..Scene::new(objects, world, None, Effects::new(&assets.sprites)) };
+        scene.update(0.0);
+        Ok((scene, arena))
     }
 }

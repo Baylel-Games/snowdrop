@@ -46,7 +46,7 @@ struct ObjectJson {
     /// Optional: how much the object bends in the wind, 0..1.
     #[serde(default)]
     sway: f32,
-    /// Optional: the part of the footprint things cannot walk through, one number or `[w, d]`.
+    /// Optional: what cannot be walked through, in px round the pivot: a radius, or `[halfWidth, halfDepth]`.
     #[serde(default)]
     solid: Option<SolidJson>,
     parts: Vec<PartJson>,
@@ -56,7 +56,16 @@ struct ObjectJson {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SolidJson {
-    Square(f32),
+    Round(f32),
+    Box([f32; 2]),
+}
+
+/// The part of an object nothing can walk through, measured from its pivot, as tools/export.js writes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Solid {
+    /// A round trunk or base of this radius in px.
+    Round(f32),
+    /// A box: half its width (along the slices' x) and half its depth (along their y), in px. It turns with the object.
     Box([f32; 2]),
 }
 
@@ -147,10 +156,9 @@ pub struct ObjectDef {
     pub bob: Option<Vec<f32>>,
     /// How much the object bends in the wind and away from pushers: 0 not at all (the default), 1 fully.
     pub sway: f32,
-    /// Width and depth in px of the part of the footprint that is solid, when objects.json gives one
-    /// (`"solid": 12` is `[12, 12]`). Nothing uses it yet.
-    #[allow(dead_code)]
-    pub solid: Option<[f32; 2]>,
+    /// The part nothing can walk through, when objects.json gives one: `"solid": 3` is a circle of radius 3,
+    /// `"solid": [16, 2]` a box 32 wide and 4 deep. `collide::World::from_scene` makes the shapes.
+    pub solid: Option<Solid>,
     pub parts: Vec<Part>,
     pub paints: Vec<Paint>,
     /// Furthest any pixel can be from the pivot, in px, with the parts in any position.
@@ -160,6 +168,19 @@ pub struct ObjectDef {
 }
 
 impl ObjectDef {
+    /// A box round the pixels of the lowest slice that has any: a stand-in `solid` for an object whose art gives
+    /// none (`Object::solid` takes it).
+    pub fn footprint(&self) -> Solid {
+        let ground = self.paints.first().and_then(|p| p.frames.first()).and_then(|f| f.slices.iter().find(|s| s.w > 0));
+        match ground {
+            Some(s) => {
+                let far = |o: i16, n: u16| (o as f32).abs().max((o as f32 + n as f32).abs());
+                Solid::Box([far(s.ox, s.w), far(s.oy, s.h)])
+            }
+            None => Solid::Box([self.w as f32 * 0.5, self.h as f32 * 0.5]),
+        }
+    }
+
     /// A sampled motion curve at time `t`, blended between samples.
     pub fn curve(&self, v: &Option<Vec<f32>>, t: f32) -> f32 {
         let Some(v) = v else { return 0.0 };
@@ -349,10 +370,12 @@ pub fn load(dir: &Path, sprites: Option<&Path>) -> Result<Assets, String> {
             rate: o.rate,
             bob: o.bob,
             sway: if o.sway.is_finite() { o.sway.clamp(0.0, 1.0) } else { 0.0 },
-            solid: o.solid.map(|s| match s {
-                SolidJson::Square(n) => [n, n],
-                SolidJson::Box(b) => b,
-            }),
+            // a size that is not a positive number is no solid at all
+            solid: match o.solid {
+                Some(SolidJson::Round(r)) if r > 0.0 && r.is_finite() => Some(Solid::Round(r)),
+                Some(SolidJson::Box(b)) if b.iter().all(|v| *v > 0.0 && v.is_finite()) => Some(Solid::Box(b)),
+                _ => None,
+            },
             parts: o
                 .parts
                 .into_iter()

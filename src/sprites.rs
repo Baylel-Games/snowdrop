@@ -66,8 +66,7 @@ pub struct Anim {
 }
 
 impl Anim {
-    /// Seconds one play-through takes. For game code: nothing in the engine needs it yet.
-    #[allow(dead_code)]
+    /// Seconds one play-through takes.
     pub fn secs(&self) -> f32 {
         self.frames as f32 / self.fps.max(1e-3)
     }
@@ -338,13 +337,14 @@ fn draw_effect(c: &mut Canvas, id: &str, ox: i32, size: i32, frame: u32, frames:
     let mid = ox as f32 + size as f32 * 0.5;
     let half = size as f32 * 0.5;
     match id {
-        // a quarter-circle blade of light sweeping round, bright at its leading end
+        // a blade of light sweeping round the front of somebody who faces down the screen (as the art contract
+        // has it), bright at its leading end
         "slash" => {
             for y in 0..size {
                 for x in 0..size {
                     let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
                     let (r, ang) = ((dx * dx + dy * dy).sqrt(), dy.atan2(dx));
-                    let head = -2.4 + 3.6 * f;
+                    let head = -0.48 + 3.6 * f;
                     let behind = (head - ang).rem_euclid(2.0 * PI);
                     let thick = 3.2 * (1.0 - behind / 1.9);
                     if behind < 1.9 && (r - half * 0.75).abs() < thick {

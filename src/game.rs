@@ -1,0 +1,931 @@
+//! A small game layer over the scene: fighters that run, dash and swing swords at each other.
+//!
+//! Nothing here draws. A `Game` owns `Actor`s and the static `collide::World`; every call to `update` it steps
+//! them at a fixed 120 Hz and then writes what the renderer needs into the `Scene`: each actor's flat sprite (place,
+//! facing, animation, flash), a grass pusher per living actor, effect bursts and camera shake. The player is
+//! driven by an `Input`; enemies by a few lines of thought (`Brain`): walk up, wind up, swing.
+//!
+//! A hit takes health, knocks the victim back, flashes it white, throws sparks, a hit flash and blood, shakes the
+//! camera and stops the game clock for a few ticks (hit-stop): actors freeze while particles and the shake go on.
+//!
+//! `Script` plays a fixed sequence of inputs and checks what happened, for `--bench --scene fight-test`.
+
+use crate::assets::Assets;
+use crate::collide::{self, overlap, Arc, Circle, World};
+use crate::effects::Burst;
+use crate::scene::{facing, Arena, Pusher, Scene, Sprite};
+
+/// Seconds in one step of the game.
+pub const TICK: f32 = 1.0 / 120.0;
+const DASH_SPEED: f32 = 380.0;
+const DASH_SECS: f32 = 0.16;
+/// Seconds from the start of one dash to when the next may start.
+const DASH_WAIT: f32 = 0.45;
+const HURT_SECS: f32 = 0.28;
+/// Ticks the game clock stands still after a hit, and after a hit that kills.
+pub const HIT_STOP: u32 = 8;
+const KILL_STOP: u32 = 14;
+/// Seconds a press of slash or dash is remembered, so one made a moment early still counts.
+const BUFFER: f32 = 0.15;
+/// Px above the ground where swords meet bodies: where the slash arc and the sparks are drawn.
+const CHEST: f32 = 14.0;
+/// How fast knockback dies away: speed falls to 1/e in `1 / FRICTION` seconds.
+const FRICTION: f32 = 8.0;
+/// Seconds before the cut that the slash arc is thrown: the arc's picture takes that long to sweep to the front.
+const ARC_LEAD: f32 = 0.06;
+const PUSH_RADIUS: f32 = 22.0;
+const PUSH_STRENGTH: f32 = 0.9;
+
+type V = [f32; 2];
+
+fn add(a: V, b: V) -> V {
+    [a[0] + b[0], a[1] + b[1]]
+}
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn mul(a: V, s: f32) -> V {
+    [a[0] * s, a[1] * s]
+}
+fn dot(a: V, b: V) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn len(a: V) -> f32 {
+    dot(a, a).sqrt()
+}
+/// `a` made length 1, or `or` when it has no length to speak of.
+fn unit(a: V, or: V) -> V {
+    let l = len(a);
+    if l > 1e-4 { mul(a, 1.0 / l) } else { or }
+}
+/// A direction on the screen as a direction in the world, for a camera turned by `angle` (the squash of the
+/// ground is left out: up on the screen is straight away from the camera).
+pub fn screen_to_world(v: V, angle: f32) -> V {
+    let (c, s) = (angle.cos(), angle.sin());
+    [v[0] * c + v[1] * s, -v[0] * s + v[1] * c]
+}
+fn world_to_screen(v: V, angle: f32) -> V {
+    let (c, s) = (angle.cos(), angle.sin());
+    [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
+}
+
+/// What the player wants this frame.
+#[derive(Clone, Copy, Default)]
+pub struct Input {
+    /// Where to go, on the screen: x right, y down, any length up to 1 (longer is cut to 1).
+    pub mv: V,
+    /// Slash was pressed since the last frame (not: is held).
+    pub slash: bool,
+    /// Dash was pressed since the last frame.
+    pub dash: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum State {
+    Idle,
+    Run,
+    Slash,
+    Dash,
+    Hurt,
+    Dead,
+}
+
+/// The numbers of one kind of fighter.
+#[derive(Clone, Copy)]
+pub struct Fighter {
+    /// Id of its sprite sheet. Anims are found by name: idle, run, slash, dash, hurt, die (a missing one falls
+    /// back to a near one).
+    pub sheet: &'static str,
+    /// Px a second.
+    pub run: f32,
+    pub radius: f32,
+    pub health: f32,
+    pub damage: f32,
+    /// How far its sword reaches from its middle, in px, and the half-angle of the swing in radians.
+    pub reach: f32,
+    pub half_angle: f32,
+    /// Seconds it stands with the sword back before the swing starts: the warning an enemy gives.
+    pub hold: f32,
+    /// Seconds from the start of the swing to the moment it cuts.
+    pub windup: f32,
+    /// Px a second it steps forward during the windup.
+    pub lunge: f32,
+    /// Px a second it throws whoever it hits.
+    pub knockback: f32,
+}
+
+pub const SWORDSMAN: Fighter =
+    Fighter { sheet: "swordsman", run: 85.0, radius: 7.0, health: 100.0, damage: 12.0, reach: 26.0, half_angle: 1.1, hold: 0.0, windup: 0.16, lunge: 40.0, knockback: 150.0 };
+pub const BANDIT: Fighter =
+    Fighter { sheet: "bandit", run: 45.0, radius: 7.0, health: 36.0, damage: 10.0, reach: 24.0, half_angle: 0.9, hold: 0.25, windup: 0.25, lunge: 15.0, knockback: 110.0 };
+
+/// What an enemy has in mind.
+pub struct Brain {
+    /// Px from the player at which it wakes up and comes over.
+    pub aggro: f32,
+    /// Seconds between the end of one swing and the start of the next.
+    pub rest: f32,
+    /// Seconds until it may swing again.
+    wait: f32,
+}
+
+impl Brain {
+    pub fn new(aggro: f32, rest: f32) -> Brain {
+        Brain { aggro, rest, wait: 0.0 }
+    }
+}
+
+pub struct Actor {
+    pub pos: V,
+    /// Px a second.
+    pub vel: V,
+    /// The way it looks, in the world, length 1.
+    pub facing: V,
+    pub state: State,
+    /// Seconds in `state`.
+    pub state_time: f32,
+    pub health: f32,
+    /// Hit flash, 0..1; fades by itself.
+    pub flash: f32,
+    /// Actors on one team do not cut each other.
+    pub team: u8,
+    pub kind: Fighter,
+    /// `None`: stands there (or is the player).
+    pub brain: Option<Brain>,
+    /// Index into `Scene::sprites`.
+    pub sprite: usize,
+    /// Anim of its sheet for each `State`, in the order of the enum.
+    anims: [usize; 6],
+    /// Seconds its slash animation takes: the swing ends then.
+    slash_secs: f32,
+    /// Px it stands tall: the heights it fills for collisions.
+    height: f32,
+    /// This swing has cut already, and its arc has been drawn.
+    struck: bool,
+    arced: bool,
+    dash_wait: f32,
+}
+
+impl Actor {
+    fn enter(&mut self, state: State) {
+        if self.state != state {
+            self.state = state;
+            self.state_time = 0.0;
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.state != State::Dead
+    }
+
+    fn z(&self) -> [f32; 2] {
+        [0.0, self.height]
+    }
+}
+
+/// Something that happened, for whoever wants to know (the test script reads these; sound could).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What {
+    /// The moment a swing cuts, whether or not it reaches anybody.
+    Swing { by: usize },
+    Hit { by: usize, on: usize, died: bool },
+    /// A swing that met no one but a solid object (index into `World::colliders`).
+    Clang { by: usize, on: usize },
+    Dash { by: usize },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Event {
+    /// `Game::ticks` when it happened.
+    pub tick: u64,
+    pub what: What,
+}
+
+pub struct Game {
+    pub actors: Vec<Actor>,
+    /// Index of the actor `Input` drives.
+    pub player: usize,
+    pub world: World,
+    /// Seconds of game time: it stands still during hit-stop.
+    pub time: f32,
+    /// Steps taken, hit-stop ones not counted.
+    pub ticks: u64,
+    /// Steps skipped by hit-stop so far.
+    pub frozen: u64,
+    /// The last few hundred things that happened, oldest first.
+    pub events: Vec<Event>,
+    /// Ticks of hit-stop left.
+    stop: u32,
+    /// Time handed to `update` and not yet stepped.
+    owed: f32,
+    /// The player's move in the world, and how long ago slash and dash were pressed (negative: not waiting).
+    wish: V,
+    want_slash: f32,
+    want_dash: f32,
+    /// Sprite sheets of the effects, where they exist: slash, spark, dust, blood, hit.
+    kinds: [Option<usize>; 5],
+    /// Height of the slash sheet's arc above its pivot: the picture is turned about the pivot, so this is undone.
+    slash_rise: f32,
+}
+
+impl Game {
+    pub fn new(assets: &Assets, world: World) -> Game {
+        let set = &assets.sprites;
+        let kinds = ["slash", "spark", "dust", "blood", "hit"].map(|id| set.sheet(id));
+        Game {
+            actors: Vec::new(),
+            player: 0,
+            world,
+            time: 0.0,
+            ticks: 0,
+            frozen: 0,
+            events: Vec::new(),
+            stop: 0,
+            owed: 0.0,
+            wish: [0.0, 0.0],
+            want_slash: -1.0,
+            want_dash: -1.0,
+            kinds,
+            slash_rise: kinds[0].map_or(0.0, |k| set.sheets[k].height),
+        }
+    }
+
+    /// The fight test's cast in its arena: the player, and a bandit with no brain that stands and takes it.
+    /// Returns the game and the bandit's index.
+    pub fn fight_test(assets: &Assets, scene: &mut Scene, arena: &Arena) -> Result<(Game, usize), String> {
+        let mut game = Game::new(assets, World::from_scene(assets, scene, 1.0));
+        game.player = game.spawn(assets, scene, &SWORDSMAN, arena.player, 0, None)?;
+        let dummy = game.spawn(assets, scene, &BANDIT, arena.dummy, 1, None)?;
+        game.actors[dummy].facing = [-1.0, 0.0];
+        game.sync(scene);
+        Ok((game, dummy))
+    }
+
+    /// Adds a fighter and its sprite. If `pos` is inside something solid it starts at the nearest clear place.
+    pub fn spawn(&mut self, assets: &Assets, scene: &mut Scene, kind: &Fighter, pos: V, team: u8, brain: Option<Brain>) -> Result<usize, String> {
+        let sheet_index = assets.sprites.sheet(kind.sheet).ok_or_else(|| format!("the game needs a sprite sheet called {}", kind.sheet))?;
+        let sheet = &assets.sprites.sheets[sheet_index];
+        let pick = |names: &[&str]| names.iter().find_map(|n| sheet.anim(n)).unwrap_or(0);
+        let anims = [pick(&["idle"]), pick(&["run", "idle"]), pick(&["slash", "idle"]), pick(&["dash", "run", "idle"]), pick(&["hurt", "idle"]), pick(&["die", "hurt", "idle"])];
+        let height = sheet.height.max(8.0);
+        let pos = self.world.push_out(pos, kind.radius, [0.0, height]);
+        scene.sprites.push(Sprite::new(sheet_index, anims[0], pos, 0.0));
+        self.actors.push(Actor {
+            pos,
+            vel: [0.0, 0.0],
+            facing: [0.0, 1.0],
+            state: State::Idle,
+            state_time: 0.0,
+            health: kind.health,
+            flash: 0.0,
+            team,
+            kind: *kind,
+            brain,
+            sprite: scene.sprites.len() - 1,
+            anims,
+            slash_secs: sheet.anims[anims[2]].secs().clamp(kind.windup + 0.1, 0.8),
+            height,
+            struck: false,
+            arced: false,
+            dash_wait: 0.0,
+        });
+        Ok(self.actors.len() - 1)
+    }
+
+    /// Where a camera following the player should look: a little ahead of them.
+    pub fn focus(&self) -> V {
+        self.actors.get(self.player).map_or([0.0, 0.0], |p| add(p.pos, mul(p.facing, 10.0)))
+    }
+
+    /// Ticks of hit-stop still to run.
+    pub fn stopped(&self) -> u32 {
+        self.stop
+    }
+
+    /// Takes `dt` seconds of real time: steps the game as many whole ticks as that makes (none of them moving
+    /// anything while a hit-stop lasts), then writes the actors into the scene. Call it after `Scene::update`.
+    /// `cam_angle` is the camera's turn, which says where "up on the screen" is in the world.
+    pub fn update(&mut self, scene: &mut Scene, input: &Input, cam_angle: f32, dt: f32) {
+        let mv = if len(input.mv) > 1.0 { unit(input.mv, [0.0, 0.0]) } else { input.mv };
+        self.wish = screen_to_world(mv, cam_angle);
+        if input.slash {
+            self.want_slash = 0.0;
+        }
+        if input.dash {
+            self.want_dash = 0.0;
+        }
+        self.owed += dt;
+        // the small allowance keeps 1/60 s from being one tick now and three the next
+        while self.owed >= TICK - 1e-5 {
+            self.owed -= TICK;
+            if self.stop > 0 {
+                self.stop -= 1;
+                self.frozen += 1;
+                continue;
+            }
+            self.step(scene, cam_angle);
+        }
+        self.sync(scene);
+    }
+
+    fn note(&mut self, what: What) {
+        if self.events.len() >= 512 {
+            self.events.drain(..256);
+        }
+        self.events.push(Event { tick: self.ticks, what });
+    }
+
+    fn step(&mut self, scene: &mut Scene, cam_angle: f32) {
+        let dt = TICK;
+        self.ticks += 1;
+        self.time += dt;
+        for wait in [&mut self.want_slash, &mut self.want_dash] {
+            if *wait >= 0.0 {
+                *wait += dt;
+                if *wait > BUFFER {
+                    *wait = -1.0;
+                }
+            }
+        }
+        let prey = self.actors.get(self.player).filter(|p| p.alive()).map(|p| p.pos);
+        let (mut strikes, mut arcs) = (Vec::new(), Vec::new());
+        for i in 0..self.actors.len() {
+            // what it wants: where to go (length up to 1), to slash, to dash
+            let (wish, slash, dash) = if i == self.player {
+                (self.wish, self.want_slash >= 0.0, self.want_dash >= 0.0)
+            } else {
+                think(&mut self.actors[i], prey, dt)
+            };
+            let moving = len(wish) > 0.1;
+            let mut dust = false;
+            let a = &mut self.actors[i];
+            a.state_time += dt;
+            a.dash_wait -= dt;
+            a.flash = (a.flash - 4.0 * dt).max(0.0);
+            let free = matches!(a.state, State::Idle | State::Run);
+            // a dash may also cut short what is left of a swing once it has cut
+            let dashing = dash && a.dash_wait <= 0.0 && (free || (a.state == State::Slash && a.struck));
+            if dashing {
+                a.facing = unit(wish, a.facing);
+                a.enter(State::Dash);
+                a.dash_wait = DASH_WAIT;
+                dust = true;
+            } else if free && slash {
+                a.facing = unit(wish, a.facing);
+                (a.struck, a.arced) = (false, false);
+                a.enter(State::Slash);
+            }
+            if i == self.player {
+                if a.state == State::Dash && a.state_time == 0.0 {
+                    self.want_dash = -1.0;
+                    self.note(What::Dash { by: i });
+                } else if a.state == State::Slash && a.state_time == 0.0 {
+                    self.want_slash = -1.0;
+                    self.aim(i);
+                }
+            }
+            let a = &mut self.actors[i];
+            match a.state {
+                State::Idle | State::Run => {
+                    let ease = (18.0 * dt).min(1.0);
+                    a.vel = add(a.vel, mul(sub(mul(wish, a.kind.run), a.vel), ease));
+                    if moving {
+                        a.facing = unit(wish, a.facing);
+                    }
+                    a.enter(if moving { State::Run } else { State::Idle });
+                }
+                State::Slash => {
+                    let t = a.state_time - a.kind.hold;
+                    let lunge = if t >= 0.0 && t < a.kind.windup { a.kind.lunge } else { 0.0 };
+                    a.vel = add(a.vel, mul(sub(mul(a.facing, lunge), a.vel), (20.0 * dt).min(1.0)));
+                    if t >= a.kind.windup - ARC_LEAD && !a.arced {
+                        a.arced = true;
+                        arcs.push(i);
+                    }
+                    if t >= a.kind.windup && !a.struck {
+                        a.struck = true;
+                        strikes.push(i);
+                    }
+                    if t >= a.slash_secs {
+                        a.enter(State::Idle);
+                    }
+                }
+                State::Dash => {
+                    a.vel = mul(a.facing, DASH_SPEED);
+                    if a.state_time >= DASH_SECS {
+                        // landing: nearly all the speed goes into the ground
+                        a.vel = mul(a.vel, 0.2);
+                        a.enter(State::Idle);
+                        dust = true;
+                    }
+                }
+                State::Hurt => {
+                    a.vel = mul(a.vel, (-FRICTION * dt).exp());
+                    if a.state_time >= HURT_SECS {
+                        a.enter(State::Idle);
+                    }
+                }
+                State::Dead => a.vel = mul(a.vel, (-FRICTION * dt).exp()),
+            }
+            let moved = self.world.move_circle(a.pos, mul(a.vel, dt), a.kind.radius, a.z());
+            a.pos = moved.pos;
+            if let Some(n) = moved.hit {
+                // what is left of the speed runs along the wall
+                let into = dot(a.vel, n);
+                if into < 0.0 {
+                    a.vel = sub(a.vel, mul(n, into));
+                }
+            }
+            if let (true, Some(kind)) = (dust, self.kinds[2]) {
+                scene.effects.burst(kind, a.pos, 0.0, 5);
+            }
+        }
+
+        // the living keep out of each other, then out of the walls that pushed them into
+        let living: Vec<usize> = (0..self.actors.len()).filter(|&i| self.actors[i].alive()).collect();
+        let mut circles: Vec<Circle> = living.iter().map(|&i| Circle { pos: self.actors[i].pos, r: self.actors[i].kind.radius, z: self.actors[i].z() }).collect();
+        if collide::separate(&mut circles) > 0 {
+            for (c, &i) in circles.iter().zip(&living) {
+                let a = &mut self.actors[i];
+                a.pos = self.world.move_circle(a.pos, sub(c.pos, a.pos), c.r, c.z).pos;
+            }
+        }
+
+        for i in arcs {
+            self.arc(scene, i, cam_angle);
+        }
+        for i in strikes {
+            self.strike(scene, i);
+        }
+    }
+
+    /// Turns a player who is starting a swing toward an enemy that is near and roughly ahead, so a swing with
+    /// the keyboard's eight directions still lands.
+    fn aim(&mut self, i: usize) {
+        let (pos, face, team, reach) = (self.actors[i].pos, self.actors[i].facing, self.actors[i].team, self.actors[i].kind.reach);
+        let mut best: Option<(f32, V)> = None;
+        for other in self.actors.iter().filter(|o| o.alive() && o.team != team) {
+            let d = sub(other.pos, pos);
+            let l = len(d);
+            // within about 70 degrees of where they look
+            if l > 1e-3 && l < reach * 1.5 && dot(d, face) > l * 0.34 && best.is_none_or(|b| l < b.0) {
+                best = Some((l, mul(d, 1.0 / l)));
+            }
+        }
+        if let Some((_, dir)) = best {
+            self.actors[i].facing = dir;
+        }
+    }
+
+    /// Throws the slash arc of actor `i`'s swing.
+    fn arc(&mut self, scene: &mut Scene, i: usize, cam_angle: f32) {
+        let Some(kind) = self.kinds[0] else { return };
+        let (pos, face) = (self.actors[i].pos, self.actors[i].facing);
+        // The picture shows an arc in front of somebody facing down the screen, so it is turned to where the
+        // swinger faces on screen. It turns about its pivot, which is at the feet while the arc is drawn
+        // `slash_rise` px above them: the lift and a step sideways put the arc's middle back at chest height.
+        let spin = facing(world_to_screen(face, cam_angle));
+        let aside = screen_to_world([-self.slash_rise * spin.sin(), 0.0], cam_angle);
+        let shape = Burst { angle: spin, ..scene.effects.preset(kind) };
+        scene.effects.burst_with(kind, add(pos, aside), CHEST - self.slash_rise * spin.cos(), 1, &shape);
+    }
+
+    /// The moment actor `i`'s swing cuts: hits whoever it reaches.
+    fn strike(&mut self, scene: &mut Scene, i: usize) {
+        let a = &self.actors[i];
+        let (team, pos, face) = (a.team, a.pos, a.facing);
+        let arc = Arc { origin: pos, dir: face, reach: a.kind.reach, half_angle: a.kind.half_angle, z: a.z() };
+        self.note(What::Swing { by: i });
+        let mut any = false;
+        for j in 0..self.actors.len() {
+            let v = &self.actors[j];
+            // a dash goes through swords
+            if j == i || v.team == team || !v.alive() || v.state == State::Dash || !overlap(v.z(), arc.z) {
+                continue;
+            }
+            if arc.hits_circle(v.pos, v.kind.radius) {
+                self.hit(scene, i, j);
+                any = true;
+            }
+        }
+        if !any {
+            if let Some(&on) = self.world.arc_hits(&arc).first() {
+                // steel on stone: sparks thrown back at the swinger from where the blade stops
+                let c = &self.world.colliders[on];
+                let at = add(pos, mul(face, (c.distance(pos).max(0.0) + 1.0).min(arc.reach)));
+                if let Some(kind) = self.kinds[1] {
+                    let shape = Burst { dir: mul(face, -1.0), cone: 1.0, ..scene.effects.preset(kind) };
+                    scene.effects.burst_with(kind, at, CHEST, 5, &shape);
+                }
+                scene.shake.kick(1.5);
+                self.note(What::Clang { by: i, on });
+            }
+        }
+    }
+
+    fn hit(&mut self, scene: &mut Scene, by: usize, on: usize) {
+        let (from, face, kind) = (self.actors[by].pos, self.actors[by].facing, self.actors[by].kind);
+        let v = &mut self.actors[on];
+        let away = unit(sub(v.pos, from), face);
+        v.health = (v.health - kind.damage).max(0.0);
+        let died = v.health <= 0.0;
+        v.vel = mul(away, kind.knockback);
+        v.flash = 1.0;
+        v.struck = true;
+        v.state = if died { State::Dead } else { State::Hurt };
+        v.state_time = 0.0;
+        let at = v.pos;
+        self.stop = self.stop.max(if died { KILL_STOP } else { HIT_STOP });
+        scene.shake.kick(if died { 5.0 } else { 3.0 });
+        let fx = &mut scene.effects;
+        if let Some(spark) = self.kinds[1] {
+            let shape = Burst { dir: away, cone: 0.8, ..fx.preset(spark) };
+            fx.burst_with(spark, at, CHEST, 8, &shape);
+        }
+        if let Some(blood) = self.kinds[3] {
+            let shape = Burst { dir: away, cone: 1.0, ..fx.preset(blood) };
+            fx.burst_with(blood, at, CHEST, if died { 12 } else { 6 }, &shape);
+        }
+        if let Some(flash) = self.kinds[4] {
+            fx.burst(flash, at, CHEST, 1);
+        }
+        self.note(What::Hit { by, on, died });
+    }
+
+    /// Writes the actors into the scene: their sprites, and a pusher for each one alive (the player first, since
+    /// only the first 16 pushers reach the GPU).
+    fn sync(&self, scene: &mut Scene) {
+        scene.pushers.clear();
+        let order = std::iter::once(self.player).chain((0..self.actors.len()).filter(|&i| i != self.player));
+        for a in order.filter_map(|i| self.actors.get(i)) {
+            if a.alive() {
+                scene.pushers.push(Pusher { pos: a.pos, radius: PUSH_RADIUS, strength: PUSH_STRENGTH });
+            }
+        }
+        for a in &self.actors {
+            let Some(s) = scene.sprites.get_mut(a.sprite) else { continue };
+            s.pos = a.pos;
+            s.turn = facing(a.facing);
+            s.anim = a.anims[a.state as usize];
+            // the sword is held back through an enemy's warning, then the swing plays
+            s.time = if a.state == State::Slash { (a.state_time - a.kind.hold).max(0.0) } else { a.state_time };
+            // during the warning it glints, so the swing can be seen coming
+            let tell = if a.state == State::Slash && a.state_time < a.kind.hold { 0.35 } else { 0.0 };
+            s.flash = a.flash.max(tell);
+        }
+    }
+}
+
+/// An enemy's thoughts for one tick: where to go, and whether to swing.
+fn think(a: &mut Actor, prey: Option<V>, dt: f32) -> (V, bool, bool) {
+    let still = ([0.0, 0.0], false, false);
+    let (reach, state) = (a.kind.reach, a.state);
+    let Some(brain) = &mut a.brain else { return still };
+    if state != State::Slash {
+        brain.wait -= dt;
+    }
+    let Some(prey) = prey else { return still };
+    let d = sub(prey, a.pos);
+    let far = len(d);
+    if far > brain.aggro || !matches!(state, State::Idle | State::Run) {
+        return still;
+    }
+    let toward = unit(d, a.facing);
+    if far > reach * 0.75 {
+        return (toward, false, false);
+    }
+    // close enough: stand, face them, and swing when rested
+    a.facing = toward;
+    if brain.wait <= 0.0 {
+        brain.wait = brain.rest;
+        return (toward, true, false);
+    }
+    still
+}
+
+// -------------------------------------------------------------------------------------------------------------------
+// The fight test's script.
+
+/// One line of the test's report.
+struct Check {
+    name: &'static str,
+    pass: bool,
+    detail: String,
+}
+
+/// Plays the fight test: a fixed sequence of inputs, with checks of what the game did. Call `frame` in place of
+/// `Game::update` until `done`, then `report`.
+pub struct Script {
+    dummy: usize,
+    wall: usize,
+    enemy: Option<usize>,
+    phase: usize,
+    /// Frames in this phase, and in all.
+    t: usize,
+    pub frames: usize,
+    /// A small counter for the steps inside a phase.
+    step: usize,
+    checks: Vec<Check>,
+    /// Frames worth looking at: (frame, what happens there).
+    pub marks: Vec<(usize, String)>,
+    // what the checks remember between frames
+    /// `Game::ticks` before this frame's update.
+    seen: u64,
+    worst: f32,
+    least: f32,
+    from: V,
+    hit_frame: usize,
+    hit_time: f32,
+    hit_pos: V,
+    health: f32,
+    particles: usize,
+    held: bool,
+    woke: Option<usize>,
+    wound: Option<usize>,
+}
+
+const PHASES: usize = 6;
+
+impl Script {
+    pub fn new(arena: &Arena, dummy: usize) -> Script {
+        Script {
+            dummy,
+            wall: arena.wall,
+            enemy: None,
+            phase: 0,
+            t: 0,
+            frames: 0,
+            step: 0,
+            checks: Vec::new(),
+            marks: Vec::new(),
+            seen: 0,
+            worst: 0.0,
+            least: f32::MAX,
+            from: [0.0, 0.0],
+            hit_frame: 0,
+            hit_time: 0.0,
+            hit_pos: [0.0, 0.0],
+            health: 0.0,
+            particles: 0,
+            held: true,
+            woke: None,
+            wound: None,
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        self.phase >= PHASES
+    }
+
+    fn check(&mut self, name: &'static str, pass: bool, detail: String) {
+        self.checks.push(Check { name, pass, detail });
+    }
+
+    fn next(&mut self) {
+        self.phase += 1;
+        self.t = 0;
+        self.step = 0;
+    }
+
+    /// One frame: decides the input, runs `Game::update` with it, and looks at what came of it.
+    pub fn frame(&mut self, game: &mut Game, scene: &mut Scene, assets: &Assets, cam_angle: f32, dt: f32) {
+        if self.done() {
+            game.update(scene, &Input::default(), cam_angle, dt);
+            return;
+        }
+        let me = game.player;
+        let (pos, r, z) = (game.actors[me].pos, game.actors[me].kind.radius, [0.0, 30.0]);
+        let foe = game.actors[self.dummy].pos;
+        // the script thinks in the world; the game wants the stick as it is on screen
+        let go = |to: V| world_to_screen(unit(sub(to, pos), [0.0, 0.0]), cam_angle);
+        let mut input = Input::default();
+        let (t, step) = (self.t, self.step);
+        match self.phase {
+            // run north into the wall, dash at it, then lean on it at a slant
+            0 => {
+                input.mv = if t < 120 { go(add(pos, [0.0, -1.0])) } else { go(add(pos, [1.0, -1.0])) };
+                input.dash = t == 90;
+            }
+            // walk to a spot out of reach of the dummy, face it, swing
+            1 | 2 => {
+                let gap = if self.phase == 1 { 60.0 } else { 26.0 };
+                let spot = [foe[0] - gap, foe[1]];
+                match step {
+                    0 if len(sub(spot, pos)) > 1.5 => input.mv = go(spot),
+                    0 => self.step = 1,
+                    1..=10 => self.step += 1,
+                    11 | 12 => {
+                        input.mv = go(add(pos, [1.0, 0.0]));
+                        self.step += 1;
+                    }
+                    13 => {
+                        input.slash = true;
+                        self.step = 14;
+                        self.t = 0;
+                    }
+                    _ => {}
+                }
+            }
+            // go at the dummy until it is dead
+            3 => {
+                if len(sub(foe, pos)) > 21.0 {
+                    input.mv = go(foe);
+                } else if t % 4 == 0 {
+                    input.slash = true;
+                }
+            }
+            // stand still and let a bandit come
+            _ => {}
+        }
+        if self.phase == 4 && t == 0 {
+            let at = game.world.push_out([pos[0] - 70.0, pos[1]], BANDIT.radius, z);
+            self.enemy = game.spawn(assets, scene, &BANDIT, at, 1, Some(Brain::new(200.0, 1.0))).ok();
+            self.health = game.actors[me].health;
+            self.least = f32::MAX;
+        }
+        let before = (scene.effects.particles.len(), game.actors[self.dummy].health);
+        self.seen = game.ticks;
+
+        game.update(scene, &input, cam_angle, dt);
+        self.frames += 1;
+        self.t += 1;
+
+        let (t, frame) = (self.t, self.frames);
+        let p = &game.actors[me];
+        let d = &game.actors[self.dummy];
+        // what happened in this frame's ticks
+        let news = || game.events.iter().filter(|e| e.tick > self.seen);
+        let swung = news().any(|e| e.what == What::Swing { by: me });
+        let landed = news().any(|e| matches!(e.what, What::Hit { by, .. } if by == me));
+        match self.phase {
+            0 => {
+                let wall = game.world.colliders.iter().find(|c| c.tag == self.wall);
+                let gap = wall.map_or(f32::MAX, |c| c.distance(p.pos) - r);
+                self.worst = self.worst.max(game.world.depth(p.pos, r, z));
+                self.least = self.least.min(gap);
+                if t == 90 {
+                    self.from = [gap, 0.0];
+                }
+                if t == 120 {
+                    let dashed = game.events.iter().any(|e| e.what == What::Dash { by: me });
+                    self.check(
+                        "the player cannot enter a solid object",
+                        wall.is_some() && self.worst < 0.01 && self.least > -0.01 && self.from[0].abs() < 0.05 && gap.abs() < 0.05 && dashed,
+                        format!(
+                            "ran 1.5 s at the wall, then dashed at it: {:.3} px from its face after the run, {gap:.3} px after the dash, deepest overlap with anything {:.4} px",
+                            self.from[0], self.worst
+                        ),
+                    );
+                    self.from = p.pos;
+                }
+                if t == 132 {
+                    let along = p.pos[0] - self.from[0];
+                    self.check(
+                        "the player slides along what it runs into",
+                        along > 8.0 && self.worst < 0.01 && gap.abs() < 0.05,
+                        format!("pushed at the wall at a slant for 12 frames: went {along:.1} px along it, still {gap:.3} px from its face"),
+                    );
+                }
+                if t == 165 {
+                    self.next();
+                }
+            }
+            1 => {
+                if swung {
+                    self.marks.push((frame, "the swing that is out of range cuts".to_string()));
+                    self.from = [len(sub(d.pos, p.pos)), 0.0];
+                }
+                if step == 14 && t == 45 {
+                    let far = self.from[0];
+                    let swings = game.events.iter().filter(|e| e.what == What::Swing { by: me }).count();
+                    self.check(
+                        "a slash out of range does not hurt the enemy",
+                        swings == 1 && d.health == BANDIT.health && !game.events.iter().any(|e| matches!(e.what, What::Hit { .. })),
+                        format!("cut from {far:.1} px away (reach {} px + the enemy's radius {} px): the swing happened, enemy health {} of {}", SWORDSMAN.reach, BANDIT.radius, d.health, BANDIT.health),
+                    );
+                    self.next();
+                }
+            }
+            2 => {
+                if landed && self.hit_frame == 0 {
+                    self.hit_frame = frame;
+                    self.hit_time = game.time;
+                    self.hit_pos = d.pos;
+                    self.from = p.pos;
+                    self.particles = scene.effects.particles.len().saturating_sub(before.0);
+                    self.marks.push((frame, "the swing that hits the enemy cuts (hit-stop starts)".to_string()));
+                    let far = len(sub(d.pos, p.pos));
+                    self.check(
+                        "a slash in range damages the enemy",
+                        d.health == before.1 - SWORDSMAN.damage && d.state == State::Hurt && d.flash > 0.9,
+                        format!("cut from {far:.1} px away: enemy health {} to {}, state {:?}, flash {:.2}", before.1, d.health, d.state, d.flash),
+                    );
+                    let fx = game.kinds.iter().any(|k| k.is_some());
+                    self.check(
+                        "a hit throws effect particles and shakes the camera",
+                        (self.particles >= 15 || !fx) && scene.shake.amount > 1.0,
+                        format!("{} new particles on the hit frame, shake {:.1} px", self.particles, scene.shake.amount),
+                    );
+                    self.held = true;
+                    self.step = 20;
+                } else if self.hit_frame > 0 {
+                    let since = frame - self.hit_frame;
+                    // 8 ticks at two ticks a frame: the three frames after the hit are wholly inside the stop
+                    if since <= 3 {
+                        self.held &= game.time == self.hit_time && d.pos == self.hit_pos && p.pos == self.from && game.stopped() > 0;
+                    }
+                    if since == 8 {
+                        self.check(
+                            "hit-stop pauses game time",
+                            self.held && game.frozen == HIT_STOP as u64 && game.time > self.hit_time && d.pos != self.hit_pos,
+                            format!(
+                                "the clock and both fighters stood still for the 3 frames after the hit; {} ticks were skipped in all ({} wanted), then time ran on",
+                                game.frozen, HIT_STOP
+                            ),
+                        );
+                    }
+                    if since == 45 {
+                        let thrown = dot(sub(d.pos, self.hit_pos), unit(sub(self.hit_pos, self.from), [1.0, 0.0]));
+                        self.check(
+                            "and knocks it back",
+                            thrown > 8.0 && game.world.depth(d.pos, r, z) < 0.01,
+                            format!("the enemy ended {thrown:.1} px further from the player"),
+                        );
+                        self.next();
+                    }
+                }
+            }
+            3 => {
+                if landed {
+                    self.marks.push((frame, if d.alive() { "another hit".to_string() } else { "the killing blow".to_string() }));
+                }
+                if !d.alive() && self.step == 0 {
+                    self.step = 1;
+                    self.t = 0;
+                } else if (self.step == 1 && t == 40) || t > 1200 {
+                    let hits = game.events.iter().filter(|e| matches!(e.what, What::Hit { on, .. } if on == self.dummy)).count();
+                    let died = game.events.iter().filter(|e| matches!(e.what, What::Hit { on, died: true, .. } if on == self.dummy)).count();
+                    self.check(
+                        "an enemy dies at zero health",
+                        d.state == State::Dead && d.health == 0.0 && hits == 3 && died == 1 && !scene.pushers.iter().any(|q| q.pos == d.pos),
+                        format!("{hits} hits of {} on {} health: health {}, state {:?}", SWORDSMAN.damage, BANDIT.health, d.health, d.state),
+                    );
+                    self.next();
+                }
+            }
+            4 => {
+                let Some(e) = self.enemy.map(|i| &game.actors[i]) else {
+                    self.check("an enemy approaches, winds up and hurts the player", false, "the bandit could not be spawned".to_string());
+                    self.phase = PHASES;
+                    return;
+                };
+                self.least = self.least.min(len(sub(e.pos, p.pos)));
+                if e.state == State::Slash && self.woke.is_none() {
+                    self.woke = Some(frame);
+                    self.marks.push((frame, "the bandit starts its wind-up".to_string()));
+                }
+                if p.health < self.health && self.wound.is_none() {
+                    self.wound = Some(frame);
+                    self.marks.push((frame, "the bandit's swing hits the player".to_string()));
+                }
+                if self.wound.is_some_and(|w| frame == w + 30) || t > 600 {
+                    let warned = self.woke.zip(self.wound).map_or(0.0, |(a, b)| (b - a) as f32 / 60.0);
+                    self.check(
+                        "an enemy approaches, winds up and hurts the player",
+                        p.health == self.health - BANDIT.damage && warned >= BANDIT.hold + BANDIT.windup - 0.02,
+                        format!("the bandit walked 70 px to the player, swung {warned:.2} s after it began to: player health {} to {}", self.health, p.health),
+                    );
+                    self.check(
+                        "characters do not stand in each other",
+                        self.least >= p.kind.radius + e.kind.radius - 0.5,
+                        format!("nearest the two came: {:.2} px between middles (radii {} + {})", self.least, p.kind.radius, e.kind.radius),
+                    );
+                    self.next();
+                }
+            }
+            _ => {
+                let living = game.actors.iter().filter(|a| a.alive()).count();
+                self.check(
+                    "every living actor is a grass pusher",
+                    scene.pushers.len() == living && scene.pushers.first().is_some_and(|q| q.pos == p.pos),
+                    format!("{} pushers for {living} living actors, the first at the player", scene.pushers.len()),
+                );
+                self.next();
+            }
+        }
+    }
+
+    /// Prints a PASS or FAIL line for every check; true when all passed and the script ran to its end.
+    pub fn report(&self) -> bool {
+        for (frame, what) in &self.marks {
+            println!("frame {frame}: {what}");
+        }
+        for c in &self.checks {
+            println!("{}  {}: {}", if c.pass { "PASS" } else { "FAIL" }, c.name, c.detail);
+        }
+        if !self.done() {
+            println!("FAIL  the script did not finish: stopped in phase {} of {PHASES} after {} frames", self.phase + 1, self.frames);
+        }
+        self.done() && self.checks.iter().all(|c| c.pass)
+    }
+}
