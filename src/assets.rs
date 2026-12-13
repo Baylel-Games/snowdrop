@@ -42,8 +42,21 @@ struct ObjectJson {
     fps: f32,
     rate: f32,
     bob: Option<Vec<f32>>,
+    /// Optional: how much the object bends in the wind, 0..1.
+    #[serde(default)]
+    sway: f32,
+    /// Optional: the part of the footprint things cannot walk through, one number or `[w, d]`.
+    #[serde(default)]
+    solid: Option<SolidJson>,
     parts: Vec<PartJson>,
     paints: Vec<PaintJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SolidJson {
+    Square(f32),
+    Box([f32; 2]),
 }
 
 #[derive(Deserialize)]
@@ -131,6 +144,12 @@ pub struct ObjectDef {
     pub fps: f32,
     pub rate: f32,
     pub bob: Option<Vec<f32>>,
+    /// How much the object bends in the wind and away from pushers: 0 not at all (the default), 1 fully.
+    pub sway: f32,
+    /// Width and depth in px of the part of the footprint that is solid, when objects.json gives one
+    /// (`"solid": 12` is `[12, 12]`). Nothing uses it yet.
+    #[allow(dead_code)]
+    pub solid: Option<[f32; 2]>,
     pub parts: Vec<Part>,
     pub paints: Vec<Paint>,
     /// Furthest any pixel can be from the pivot, in px, with the parts in any position.
@@ -324,6 +343,11 @@ pub fn load(dir: &Path) -> Result<Assets, String> {
             fps: o.fps,
             rate: o.rate,
             bob: o.bob,
+            sway: if o.sway.is_finite() { o.sway.clamp(0.0, 1.0) } else { 0.0 },
+            solid: o.solid.map(|s| match s {
+                SolidJson::Square(n) => [n, n],
+                SolidJson::Box(b) => b,
+            }),
             parts: o
                 .parts
                 .into_iter()

@@ -19,8 +19,10 @@ const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 /// Lifts are divided by this to make a depth, so nothing may be raised further than this many px.
 pub const DEPTH_RANGE: f32 = 1024.0;
 pub const FLAG_SHADOW: i16 = 256;
+/// Room in `Globals` for things that push swaying objects aside.
+pub const MAX_PUSHERS: usize = 16;
 
-/// One slice on screen. 60 bytes.
+/// One slice on screen. 64 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Instance {
@@ -30,8 +32,9 @@ pub struct Instance {
     pub part: [f32; 2],
     /// cos, sin of the object's turn on screen, then cos, sin of this slice's turn.
     pub rot: [f32; 4],
-    /// Lift in px (for a shadow: its offset), the object's animation time, depth.
-    pub ltd: [f32; 3],
+    /// Lift in px (for a shadow: its offset), the object's animation time, depth, and bend: how many px this slice
+    /// moves sideways when the wind or a pusher leans its object right over (0 for anything that does not sway).
+    pub ltd: [f32; 4],
     /// x, y in the atlas and width, height of the trimmed slice.
     pub rect: [u16; 4],
     /// Trimmed rectangle's corner relative to the pivot (x, y), height, flags: blink base | light scale << 6 | shadow.
@@ -55,6 +58,12 @@ pub struct Globals {
     pub bg: [f32; 4],
     /// World width, height.
     pub world: [f32; 4],
+    /// Wind direction x, y in the world (length 1), strength (how far a full gust leans a swaying top, 0..1), time in seconds.
+    pub wind: [f32; 4],
+    /// Gust length in px (crest to crest), gust speed in px a second, number of pushers in use, unused.
+    pub wind2: [f32; 4],
+    /// Things swaying objects lean away from: x, y in the world, radius in px, strength (1 leans a top right over).
+    pub pushers: [[f32; 4]; MAX_PUSHERS],
     pub blink: [[f32; 4]; 128],
 }
 
@@ -209,7 +218,7 @@ impl Renderer {
         let light_module = device.create_shader_module(wgpu::include_wgsl!("shaders/light.wgsl"));
         let blit_module = device.create_shader_module(wgpu::include_wgsl!("shaders/blit.wgsl"));
 
-        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x3, 4 => Uint16x4, 5 => Sint16x4];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint16x4, 5 => Sint16x4];
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("slices"), bind_group_layouts: &[Some(&slices_layout)], immediate_size: 0 });
         let slices = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("slices"),

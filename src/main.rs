@@ -11,7 +11,7 @@ mod render;
 mod scene;
 
 use assets::Assets;
-use render::{Globals, Instance, Renderer};
+use render::{Globals, Instance, Renderer, MAX_PUSHERS};
 use scene::{Camera, Options, Scene};
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Instant};
 use winit::{
@@ -30,7 +30,10 @@ sprite-stack-engine [options]
   --bench           draw frames off-screen and print timings
   --compare         draw each object as the skill's viewer does, save out/<id>-<n>.png and count differing pixels
 
-  --count N         objects in the city (default 10000)
+  --scene NAME      city (default), or sway-test: a field of swaying cars with a walker pushing through them
+  --count N         objects in the scene (default 10000 in the city, 4000 in the sway test)
+  --sway-object ID  sway-test: the object the field is made of (default car)
+  --turn DEG        sway-test with --bench: turn the camera, which otherwise looks straight on
   --size WxH        low-res picture size for --bench (default 960x540)
   --fit             --bench: make the picture big enough to hold the whole city, so every object is in view
   --frames N        frames to draw (default 300; in a window: quit after N frames)
@@ -52,7 +55,10 @@ struct Args {
     vsync: bool,
     top_first: bool,
     lit: bool,
-    count: usize,
+    sway_test: bool,
+    sway_object: String,
+    count: Option<usize>,
+    turn: f32,
     frames: Option<usize>,
     size: (u32, u32),
     scale: f32,
@@ -69,7 +75,10 @@ fn parse_args() -> Result<Args, String> {
         vsync: true,
         top_first: true,
         lit: true,
-        count: 10_000,
+        sway_test: false,
+        sway_object: "car".to_string(),
+        count: None,
+        turn: 0.0,
         frames: None,
         size: (960, 540),
         scale: 2.0,
@@ -87,7 +96,16 @@ fn parse_args() -> Result<Args, String> {
             "--no-vsync" => a.vsync = false,
             "--bottom-up" => a.top_first = false,
             "--no-light" => a.lit = false,
-            "--count" => a.count = value("--count")?.parse().map_err(|_| "--count needs a number")?,
+            "--count" => a.count = Some(value("--count")?.parse().map_err(|_| "--count needs a number")?),
+            "--sway-object" => a.sway_object = value("--sway-object")?,
+            "--turn" => a.turn = value("--turn")?.parse().map_err(|_| "--turn needs a number of degrees")?,
+            "--scene" => {
+                a.sway_test = match value("--scene")?.as_str() {
+                    "city" => false,
+                    "sway-test" => true,
+                    other => return Err(format!("unknown scene {other}: there are city and sway-test")),
+                }
+            }
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = value("--scale")?.parse().map_err(|_| "--scale needs a number")?,
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
@@ -104,6 +122,14 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
+fn make_scene(args: &Args, assets: &Assets) -> Result<Scene, String> {
+    if args.sway_test {
+        Scene::sway_test(assets, &args.sway_object, args.count.unwrap_or(4000), 7)
+    } else {
+        Scene::city(assets, args.count.unwrap_or(10_000), 7)
+    }
+}
+
 fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline: bool) -> Globals {
     let light = 315f32.to_radians();
     let mut blink = [[0f32; 4]; 128];
@@ -113,6 +139,12 @@ fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline: boo
     }
     let (pitch, block) = scene.streets.as_ref().map_or(([1.0, 1.0], [0.0, 0.0]), |s| (s.pitch, s.block));
     let bg = assets.background;
+    let wind = &scene.wind;
+    let len = (wind.dir[0] * wind.dir[0] + wind.dir[1] * wind.dir[1]).sqrt().max(1e-6);
+    let mut pushers = [[0f32; 4]; MAX_PUSHERS];
+    for (to, p) in pushers.iter_mut().zip(&scene.pushers) {
+        *to = [p.pos[0], p.pos[1], p.radius.max(1e-3), p.strength];
+    }
     Globals {
         view: [cam.view[0], cam.view[1], cam.squash, 0.0],
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
@@ -121,6 +153,9 @@ fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline: boo
         ground2: [block[0], block[1], 0.0, 0.0],
         bg: [bg[0] as f32, bg[1] as f32, bg[2] as f32, 255.0],
         world: [scene.world[0], scene.world[1], 0.0, 0.0],
+        wind: [wind.dir[0] / len, wind.dir[1] / len, wind.strength.clamp(0.0, 1.0), scene.time],
+        wind2: [wind.gust_len, wind.gust_speed, scene.pushers.len().min(MAX_PUSHERS) as f32, 0.0],
+        pushers,
         blink,
     }
 }
@@ -144,7 +179,7 @@ fn mean(v: &[f32]) -> f32 {
 }
 
 fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
-    let mut scene = Scene::city(assets, args.count, 7)?;
+    let mut scene = make_scene(args, assets)?;
     let mut renderer = headless(assets, args.size)?;
     if args.fit {
         let want = (scene.world[0].ceil() as u32 + 64, (scene.world[1] * SQUASH).ceil() as u32 + 320);
@@ -164,7 +199,14 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
 
     for n in 0..frames {
         scene.update(1.0 / 60.0);
-        let (center, angle) = if args.fit { ([scene.world[0] * 0.5, scene.world[1] * 0.5 - 100.0], 0.0) } else { tour(&scene, scene.time * 4.0) };
+        let (center, angle) = if args.fit {
+            ([scene.world[0] * 0.5, scene.world[1] * 0.5 - 100.0], 0.0)
+        } else if args.sway_test {
+            // a still camera, so pictures saved at different times show only the wind and the pusher moving
+            ([scene.world[0] * 0.5, scene.world[1] * 0.5], args.turn.to_radians())
+        } else {
+            tour(&scene, scene.time * 4.0)
+        };
         let cam = Camera { center, angle, view: [w as f32, h as f32], squash: SQUASH };
         let t0 = Instant::now();
         let in_view = scene.emit(assets, &cam, &opts, &mut instances);
@@ -191,7 +233,7 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
     let mut sorted = total.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
-    println!("city: {} objects, {} slices stored, atlas {} x {}", scene.objects.len(), assets.slice_count, assets::ATLAS_W, assets.atlas_h);
+    println!("scene: {} objects, {} slices stored, atlas {} x {}", scene.objects.len(), assets.slice_count, assets::ATLAS_W, assets.atlas_h);
     println!("picture: {w} x {h} px, slices {} first, lighting {}", if args.top_first { "top" } else { "bottom" }, if args.lit { "on" } else { "off" });
     println!("in view: {:.0} objects, {:.0} slices drawn per frame", mean(&seen), mean(&drawn));
     println!("build slice list (CPU):  {:.3} ms", mean(&build));
@@ -297,7 +339,7 @@ impl App {
         let info = adapter.get_info();
         println!("adapter: {} ({:?}), window format {:?}", info.name, info.backend, config.format);
         let renderer = Renderer::new(&adapter, device, queue, &self.assets, Some(config.format), (64, 64))?;
-        let scene = Scene::city(&self.assets, self.args.count, 7)?;
+        let scene = make_scene(&self.args, &self.assets)?;
         let now = Instant::now();
         Ok(Demo {
             window,
@@ -309,7 +351,7 @@ impl App {
             instances: Vec::new(),
             keys: HashSet::new(),
             angle: 0.0,
-            auto: true,
+            auto: !self.args.sway_test,
             lit: self.args.lit,
             outline: true,
             scale: self.args.scale.max(0.1),

@@ -28,6 +28,36 @@ pub enum Motion {
     Travel { vel: [f32; 2] },
     /// Back and forth along y between two points, turning round at each end.
     Patrol { x: f32, y0: f32, y1: f32, speed: f32, offset: f32 },
+    /// Round a circle, facing the way it goes. `speed` is in turns of the circle a second.
+    Circle { centre: [f32; 2], radius: f32, speed: f32 },
+}
+
+/// The wind every swaying object bends in. It blows along `dir` and comes in gusts that roll across the world.
+pub struct Wind {
+    /// Direction in the world. Any length; it is made length 1 on the way to the GPU.
+    pub dir: [f32; 2],
+    /// How far a full gust leans a swaying top over, 0 (no wind) to 1 (as far sideways as the object is tall).
+    pub strength: f32,
+    /// Px from one gust to the next.
+    pub gust_len: f32,
+    /// Px a second the gusts travel.
+    pub gust_speed: f32,
+}
+
+impl Default for Wind {
+    fn default() -> Self {
+        Wind { dir: [1.0, 0.35], strength: 0.4, gust_len: 260.0, gust_speed: 110.0 }
+    }
+}
+
+/// Something swaying objects lean away from, such as a character walking through grass.
+#[derive(Clone, Copy)]
+pub struct Pusher {
+    pub pos: [f32; 2],
+    /// Px from `pos` at which the push fades to nothing.
+    pub radius: f32,
+    /// Lean at `pos` itself: 1 pushes a top right over.
+    pub strength: f32,
 }
 
 pub struct Object {
@@ -40,6 +70,8 @@ pub struct Object {
     /// Added to the scene time, so identical objects do not move in step.
     pub phase: f32,
     pub motion: Motion,
+    /// Bend in the wind, 0..1, instead of the amount its `ObjectDef` gives. `None` for nearly everything.
+    pub sway: Option<f32>,
 }
 
 /// City streets the ground shader draws: blocks of `block` px repeating every `pitch` px.
@@ -53,6 +85,12 @@ pub struct Scene {
     pub world: [f32; 2],
     pub streets: Option<Streets>,
     pub time: f32,
+    pub wind: Wind,
+    /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
+    /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
+    pub pushers: Vec<Pusher>,
+    /// The sway test only: the object that `update` makes the one pusher follow.
+    pub pusher_object: Option<usize>,
 }
 
 struct Rng(u64);
@@ -80,11 +118,58 @@ impl Scene {
     /// One object standing where the skill's viewer puts it, for comparing pictures.
     pub fn single(def: usize, pos: [f32; 2], turn: f32, time: f32) -> Scene {
         Scene {
-            objects: vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still }],
+            objects: vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: None }],
             world: [0.0, 0.0],
             streets: None,
             time,
+            wind: Wind::default(),
+            pushers: Vec::new(),
+            pusher_object: None,
         }
+    }
+
+    /// A stand-in for a field of grass until there is grass art: about `count` of the object called `id` (parked
+    /// cars, say) on bare ground, every one swaying fully, and a walker (who does not sway) going round in a circle
+    /// and pushing them aside.
+    pub fn sway_test(assets: &Assets, id: &str, count: usize, seed: u64) -> Result<Scene, String> {
+        let find = |id: &str| assets.def(id).ok_or_else(|| format!("the sway test needs an object called {id}"));
+        let (car, walker) = (find(id)?, find("walker")?);
+        let mut rng = Rng(seed.max(1));
+        // in rows, all nose to tail and just clear of each other, so a lean is easy to see against the neighbours
+        let step = [assets.defs[car].w as f32 + 8.0, assets.defs[car].h as f32 + 7.0];
+        // 4:3, so a 960 x 540 picture (which shows 960 x 720 px of ground) sees a good share of it
+        let rows = ((count as f32 * 0.75 * step[0] / step[1]).sqrt().round() as usize).max(1);
+        let cols = count.div_ceil(rows).max(1);
+        let world = [cols as f32 * step[0], rows as f32 * step[1]];
+        let mut objects = Vec::new();
+        for j in 0..rows {
+            for i in 0..cols {
+                objects.push(Object {
+                    def: car,
+                    paint: rng.below(assets.defs[car].paints.len()),
+                    pos: [(i as f32 + 0.4 + rng.f() * 0.2) * step[0], (j as f32 + 0.4 + rng.f() * 0.2) * step[1]],
+                    turn: rng.below(2) as f32 * PI,
+                    alt: 0.0,
+                    phase: 0.0,
+                    motion: Motion::Still,
+                    sway: Some(1.0),
+                });
+            }
+        }
+        let pusher_object = Some(objects.len());
+        objects.push(Object {
+            def: walker,
+            paint: 0,
+            pos: [0.0, 0.0],
+            turn: 0.0,
+            alt: 0.0,
+            phase: 0.0,
+            motion: Motion::Circle { centre: [world[0] * 0.5, world[1] * 0.5], radius: world[1].min(600.0) * 0.3, speed: 0.08 },
+            sway: Some(0.0),
+        });
+        let mut scene = Scene { objects, world, streets: None, time: 0.0, wind: Wind::default(), pushers: Vec::new(), pusher_object };
+        scene.update(0.0);
+        Ok(scene)
     }
 
     /// A city of about `count` objects: blocks of apartments, traffic on the east-west streets, parked cars and
@@ -113,6 +198,7 @@ impl Scene {
                             alt: 0.0,
                             phase: 0.0,
                             motion: Motion::Still,
+                            sway: None,
                         });
                     }
                 }
@@ -128,6 +214,7 @@ impl Scene {
                             alt: 0.0,
                             phase: 0.0,
                             motion: Motion::Travel { vel: [dir * 46.0, 0.0] },
+                            sway: None,
                         });
                     }
                 }
@@ -140,6 +227,7 @@ impl Scene {
                         alt: 0.0,
                         phase: 0.0,
                         motion: Motion::Still,
+                        sway: None,
                     });
                 }
                 for i in 0..2 {
@@ -151,6 +239,7 @@ impl Scene {
                         alt: 0.0,
                         phase: rng.f() * 8.0,
                         motion: Motion::Patrol { x: ox + block[0] + 54.0, y0: oy + 26.0, y1: oy + block[1] - 26.0, speed: 14.0, offset: i as f32 + rng.f() * 0.6 },
+                        sway: None,
                     });
                 }
             }
@@ -166,6 +255,7 @@ impl Scene {
                 alt,
                 phase: rng.f() * 6.0,
                 motion: Motion::Travel { vel: [d[0] / len * speed, d[1] / len * speed] },
+                sway: None,
             }
         };
         let ground = objects.len();
@@ -178,7 +268,7 @@ impl Scene {
             let o = fly(&mut rng, breakwater, 170.0, 12.0, &[[1.0, 0.0], [-1.0, 0.0]]);
             objects.push(o);
         }
-        let mut scene = Scene { objects, world, streets: Some(Streets { pitch, block }), time: 0.0 };
+        let mut scene = Scene { objects, world, streets: Some(Streets { pitch, block }), time: 0.0, wind: Wind::default(), pushers: Vec::new(), pusher_object: None };
         scene.update(0.0);
         Ok(scene)
     }
@@ -210,7 +300,16 @@ impl Scene {
                         PI
                     };
                 }
+                Motion::Circle { centre, radius, speed } => {
+                    let a = time * speed * 2.0 * PI;
+                    o.pos = [centre[0] + a.cos() * radius, centre[1] + a.sin() * radius];
+                    o.turn = facing([-a.sin(), a.cos()]);
+                }
             }
+        }
+        if let Some(o) = self.pusher_object.and_then(|i| self.objects.get(i)) {
+            self.pushers.clear();
+            self.pushers.push(Pusher { pos: o.pos, radius: 70.0, strength: 1.0 });
         }
     }
 
@@ -224,7 +323,9 @@ impl Scene {
             let rel = [o.pos[0] - cam.center[0], o.pos[1] - cam.center[1]];
             let sx = rel[0] * cc - rel[1] * cs + cam.view[0] * 0.5;
             let sy = (rel[0] * cs + rel[1] * cc) * cam.squash + cam.view[1] * 0.5;
-            let r = def.radius + 4.0;
+            // a swaying object can lean as far sideways as it is tall
+            let sway = o.sway.unwrap_or(def.sway);
+            let r = def.radius + 4.0 + if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 };
             let tall = def.top as f32 * opts.spacing + o.alt + 8.0;
             let low = 3.0 + o.alt * SHADOW_SLOPE;
             if sx + r + low < 0.0 || sx - r > cam.view[0] || sy + r + low < 0.0 || sy - r - tall > cam.view[1] {
@@ -239,6 +340,8 @@ impl Scene {
 
 /// How far a flying object's shadow slides away, in px per px of altitude.
 const SHADOW_SLOPE: f32 = 0.3;
+/// How much of the top's sideways bend the ground shadow follows.
+const SHADOW_SWAY: f32 = 0.25;
 
 fn frame(sheets: &[Sheet], t: f32, fps: f32) -> &Sheet {
     &sheets[(t * fps + 1e-4).floor().max(0.0) as usize % sheets.len()]
@@ -266,6 +369,11 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
     let raise = alt + if def.bob.is_some() { round(def.curve(&def.bob, t)) } else { 0.0 };
     let alt_slices = round(alt / opts.spacing.max(0.25)) as i32;
     let flags = (paint.blink_base as i16 & 63) | ((def.light_scale as i16) << 6);
+    // Bend: the px a slice moves sideways at a full lean. It grows with the square of the slice's height, so the
+    // base stays planted and the top reaches as far as the object is tall. Zero for objects that do not sway.
+    let sway = o.sway.unwrap_or(def.sway).clamp(0.0, 1.0);
+    let span = ((def.top as f32 - 1.0) * opts.spacing).max(1.0);
+    let bend = |z: i32| if sway > 0.0 { sway * (z as f32 * opts.spacing).powi(2) / span } else { 0.0 };
 
     let mut live: [Option<Live>; 8] = Default::default();
     let mut top = def.count as i32;
@@ -293,7 +401,7 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
                     anchor: o.pos,
                     part: [0.0, 0.0],
                     rot: [c, s, c, s],
-                    ltd: [lift, t, depth],
+                    ltd: [lift, t, depth, bend(z)],
                     rect: [sl.x, sl.y, sl.w, sl.h],
                     misc: [sl.ox, sl.oy, height, flags],
                 });
@@ -311,7 +419,7 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
                     anchor: o.pos,
                     part: q.at,
                     rot: [c, s, q.rot[0], q.rot[1]],
-                    ltd: [lift, t, depth + (n + 1) as f32 / (2048.0 * DEPTH_RANGE)],
+                    ltd: [lift, t, depth + (n + 1) as f32 / (2048.0 * DEPTH_RANGE), bend(z)],
                     rect: [sl.x, sl.y, sl.w, sl.h],
                     misc: [sl.ox, sl.oy, height, flags],
                 });
@@ -331,7 +439,7 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
             anchor: o.pos,
             part: [0.0, 0.0],
             rot: [c, s, c, s],
-            ltd: [3.0 + round(o.alt * SHADOW_SLOPE), t, 0.5 / DEPTH_RANGE],
+            ltd: [3.0 + round(o.alt * SHADOW_SLOPE), t, 0.5 / DEPTH_RANGE, if sway > 0.0 { sway * span * SHADOW_SWAY } else { 0.0 }],
             rect: [sl.x, sl.y, sl.w, sl.h],
             misc: [sl.ox, sl.oy, 0, flags | FLAG_SHADOW],
         });

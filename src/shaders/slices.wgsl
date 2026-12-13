@@ -5,6 +5,9 @@
 //
 // The slice pixel under a screen pixel is found exactly the way the skill's JavaScript renderer finds it:
 // from the pixel centre, un-squash, un-rotate, floor. That keeps the look pixel for pixel.
+//
+// Wind: a slice of a swaying object is moved sideways by a whole number of pixels, more the higher it sits, so the
+// stack bends while every slice stays the pixel art it was. Slices with no bend take the old path untouched.
 
 struct Globals {
   view: vec4<f32>,     // width, height of the low-res picture, squash, unused
@@ -14,6 +17,9 @@ struct Globals {
   ground2: vec4<f32>,
   bg: vec4<f32>,
   world: vec4<f32>,
+  wind: vec4<f32>,     // direction x, y in the world (length 1), strength 0..1, time in seconds
+  wind2: vec4<f32>,    // gust length in px, gust speed in px a second, number of pushers, unused
+  pushers: array<vec4<f32>, 16>,   // x, y in the world, radius, strength
   blink: array<vec4<f32>, 128>,   // two per lamp: (off colour 0..255, on share), (period, phase, 0, 0)
 }
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -28,7 +34,7 @@ struct Instance {
   @location(0) anchor: vec2<f32>,   // the object's place in the world
   @location(1) part: vec2<f32>,     // this slice's pivot relative to the object's pivot, in slice px
   @location(2) rot: vec4<f32>,      // cos, sin of the object's turn on screen, then of this slice's turn
-  @location(3) ltd: vec3<f32>,      // lift in px, the object's animation time, depth
+  @location(3) ltd: vec4<f32>,      // lift in px, the object's animation time, depth, bend in px at a full lean
   @location(4) rect: vec4<u32>,     // x, y in the atlas and width, height of the trimmed slice
   @location(5) misc: vec4<i32>,     // trimmed rectangle's corner relative to the pivot, height, flags
 }
@@ -41,6 +47,35 @@ struct Varying {
   @location(3) @interpolate(flat) time: f32,
 }
 
+// How far an object standing at `at` leans, as a vector in the world: 0 upright, length 1 right over.
+// Every slice of the object asks with the same place, so the whole stack leans one way.
+fn lean(at: vec2<f32>) -> vec2<f32> {
+  let dir = g.wind.xy;
+  let t = g.wind.w;
+  let along = dot(at, dir);
+  let across = dot(at, vec2<f32>(-dir.y, dir.x));
+  // gusts: two waves of different length rolling downwind, the fronts bowed and skewed so they are not ruler lines
+  let u = (along - t * g.wind2.y) / max(g.wind2.x, 1.0);
+  let v = across / max(g.wind2.x, 1.0);
+  let gust = 0.5 + 0.3 * sin(6.2832 * (u + 0.12 * sin(3.7 * v))) + 0.2 * sin(6.2832 * (2.3 * u + 0.6 * v) + 1.7);
+  // flutter: a quick small shake, out of step from one object to the next
+  let flutter = 0.1 * sin(t * 5.3 + dot(at, vec2<f32>(0.37, 0.61)));
+  var l = dir * g.wind.z * (gust + flutter);
+  let count = min(i32(g.wind2.z), 16);
+  for (var i = 0; i < count; i++) {
+    let p = g.pushers[i];
+    let d = at - p.xy;
+    let dist = length(d);
+    if (dist < p.z) {
+      let near = 1.0 - dist / p.z;
+      l += d / max(dist, 0.001) * (near * near * p.w);
+    }
+  }
+  let len = length(l);
+  if (len > 1.0) { l /= len; }
+  return l;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   let squash = g.view.z;
@@ -50,6 +85,12 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   let anchor = floor(vec2<f32>(turned.x + g.view.x * 0.5, turned.y * squash + g.view.y * 0.5) + 0.5);
   var c = anchor + vec2<f32>(in.part.x * in.rot.x - in.part.y * in.rot.y, (in.part.x * in.rot.y + in.part.y * in.rot.x) * squash);
   if ((in.misc.w & 256) != 0) { c += vec2<f32>(in.ltd.x); } else { c.y -= in.ltd.x; }
+  if (in.ltd.w != 0.0) {
+    // the lean as it looks on screen, then a whole number of pixels of it
+    let l = lean(in.anchor);
+    let on_screen = vec2<f32>(l.x * g.cam.z - l.y * g.cam.w, (l.x * g.cam.w + l.y * g.cam.z) * squash);
+    c += floor(on_screen * in.ltd.w + 0.5);
+  }
 
   // the quad is the trimmed rectangle plus one texel all round; the fragment shader cuts the exact shape
   let lo = vec2<f32>(in.misc.xy) - 1.0;

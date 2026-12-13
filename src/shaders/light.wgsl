@@ -11,6 +11,9 @@ struct Globals {
   ground2: vec4<f32>,  // block width, height, unused
   bg: vec4<f32>,       // flat ground colour 0..255
   world: vec4<f32>,    // world width, height
+  wind: vec4<f32>,     // used by slices.wgsl
+  wind2: vec4<f32>,
+  pushers: array<vec4<f32>, 16>,
   blink: array<vec4<f32>, 128>,
 }
 @group(0) @binding(0) var<uniform> g: Globals;
