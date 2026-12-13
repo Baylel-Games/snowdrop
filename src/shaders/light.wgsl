@@ -2,10 +2,16 @@
 //   fs_lamps   1/8 size: the largest light scale of any lamp pixel in each 8 x 8 block
 //   fs_spread  1/8 size: the same, spread two blocks out, so one read tells a pixel whether a lamp is in reach
 //   fs_light   the lighting, outline, lamp halo, ground and ground shadow of the skill's lightStack, per pixel
+//
+// A frame with effects uses fs_lamps_fx and fs_light_fx instead. They read two more pictures from the effects pass:
+// `glow_tex`, whose pixels count as lamps for the mask and the halo, and `fx_tex`, which is laid over the finished
+// pixel. They are separate entry points, not a switch in the globals, so a frame without effects runs the same
+// code, at the same speed, as before effects existed.
 
 struct Globals {
   view: vec4<f32>,     // width, height, squash, unused
   cam: vec4<f32>,      // centre x, y, cos, sin of the camera turn
+  shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), unused
   light: vec4<f32>,    // light direction x, y on screen, outline on, lighting on
   ground: vec4<f32>,   // 0 flat colour / 1 city streets, street pitch x, y, unused
   ground2: vec4<f32>,  // block width, height, unused
@@ -20,10 +26,19 @@ struct Globals {
 @group(0) @binding(1) var colour_tex: texture_2d<f32>;
 @group(0) @binding(2) var info_tex: texture_2d<u32>;
 @group(0) @binding(3) var lamp_tex: texture_2d<u32>;
+@group(0) @binding(4) var fx_tex: texture_2d<f32>;     // effects: colour times opacity, opacity
+@group(0) @binding(5) var glow_tex: texture_2d<f32>;   // effects that shine: their colour
 
 const LAMP: u32 = 4u;
 const SHADOW: u32 = 8u;
 const OBJECT: u32 = 16u;
+// A shining effect pixel is a lamp of this light scale: its halo reaches 4 px times this.
+const GLOW_K: u32 = 2u;
+// In the 1/8-size masks: the largest lamp scale in reach in the low two bits, and this bit where shining effect
+// pixels are in reach, so only pixels near an effect pay for reading the glow picture.
+const NEAR_GLOW: u32 = 4u;
+// A lamp is a few pixels, an effect sprite a few dozen: each of its pixels gives this share of a lamp pixel's light.
+const GLOW_GAIN: f32 = 0.4;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -34,6 +49,12 @@ fn info_at(p: vec2<i32>) -> vec2<u32> {
   let size = vec2<i32>(textureDimensions(info_tex));
   if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) { return vec2<u32>(0u); }
   return textureLoad(info_tex, p, 0).rg;
+}
+// The colour of a shining effect pixel, 0..1; black where there is none.
+fn glow_at(p: vec2<i32>) -> vec3<f32> {
+  let size = vec2<i32>(textureDimensions(glow_tex));
+  if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) { return vec3<f32>(0.0); }
+  return textureLoad(glow_tex, p, 0).rgb;
 }
 fn height_at(p: vec2<i32>) -> i32 { return i32(info_at(p).r); }
 fn is_object(p: vec2<i32>) -> bool { return (info_at(p).g & OBJECT) != 0u; }
@@ -51,19 +72,41 @@ fn fs_lamps(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
   return vec4<u32>(k, 0u, 0u, 0u);
 }
 
+// The same, plus the NEAR_GLOW bit for a block that holds shining effect pixels.
+@fragment
+fn fs_lamps_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  let base = vec2<i32>(pos.xy) * 8;
+  var k = 0u;
+  var shining = 0u;
+  for (var y = 0; y < 8; y++) {
+    for (var x = 0; x < 8; x++) {
+      let i = info_at(base + vec2<i32>(x, y));
+      if ((i.g & LAMP) != 0u) { k = max(k, i.g & 3u); }
+      if (shining == 0u) {
+        let c = glow_at(base + vec2<i32>(x, y));
+        if (max(c.r, max(c.g, c.b)) > 0.0) { shining = NEAR_GLOW; }
+      }
+    }
+  }
+  return vec4<u32>(k | shining, 0u, 0u, 0u);
+}
+
 @fragment
 fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
   let p = vec2<i32>(pos.xy);
   let size = vec2<i32>(textureDimensions(lamp_tex));
   var k = 0u;
+  var shining = 0u;
   for (var y = -2; y <= 2; y++) {
     for (var x = -2; x <= 2; x++) {
       let q = p + vec2<i32>(x, y);
       if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
-      k = max(k, textureLoad(lamp_tex, q, 0).r);
+      let v = textureLoad(lamp_tex, q, 0).r;
+      k = max(k, v & 3u);
+      shining |= v & NEAR_GLOW;
     }
   }
-  return vec4<u32>(k, 0u, 0u, 0u);
+  return vec4<u32>(k | shining, 0u, 0u, 0u);
 }
 
 fn px(v: vec3<f32>) -> vec3<f32> { return floor(clamp(v, vec3<f32>(0.0), vec3<f32>(255.0)) + 0.5); }
@@ -71,7 +114,7 @@ fn px(v: vec3<f32>) -> vec3<f32> { return floor(clamp(v, vec3<f32>(0.0), vec3<f3
 // The ground under a screen pixel, 0..255: one flat colour, or city blocks and streets drawn from the world position.
 fn ground_at(p: vec2<f32>) -> vec3<f32> {
   if (g.ground.x < 0.5) { return g.bg.rgb; }
-  let r = vec2<f32>(p.x - g.view.x * 0.5, (p.y - g.view.y * 0.5) / g.view.z);
+  let r = vec2<f32>(p.x - g.view.x * 0.5 - g.shake.x, (p.y - g.view.y * 0.5 - g.shake.y) / g.view.z);
   let w = floor(g.cam.xy + vec2<f32>(r.x * g.cam.z + r.y * g.cam.w, -r.x * g.cam.w + r.y * g.cam.z));
   if (w.x < 0.0 || w.y < 0.0 || w.x >= g.world.x || w.y >= g.world.y) { return vec3<f32>(16.0, 19.0, 25.0); }
   let pitch = g.ground.yz;
@@ -91,8 +134,57 @@ fn ground_at(p: vec2<f32>) -> vec3<f32> {
   return road;
 }
 
-@fragment
-fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+// Halo: every lamp pixel within reach of `p` adds a little of its colour.
+fn halo(p: vec2<i32>) -> vec3<f32> {
+  var acc = vec3<f32>(0.0);
+  let reach = 4 * i32(textureLoad(lamp_tex, p / 8, 0).r & 3u);
+  for (var dy = -reach; dy <= reach; dy++) {
+    for (var dx = -reach; dx <= reach; dx++) {
+      let q = p + vec2<i32>(dx, dy);
+      let i = info_at(q);
+      if ((i.g & LAMP) == 0u) { continue; }
+      let kq = f32(i.g & 3u);
+      let rr = 4.0 * kq + 0.3;
+      let d = length(vec2<f32>(f32(dx), f32(dy)));
+      if (d > rr || d == 0.0) { continue; }
+      let w = 1.0 - d / rr;
+      acc += textureLoad(colour_tex, q, 0).rgb * 255.0 * (w * w * 0.085 / (kq * kq));
+    }
+  }
+  return acc;
+}
+
+// The same, with shining effect pixels as lamps too.
+fn halo_fx(p: vec2<i32>) -> vec3<f32> {
+  var acc = vec3<f32>(0.0);
+  let mask = textureLoad(lamp_tex, p / 8, 0).r;
+  let near_glow = (mask & NEAR_GLOW) != 0u;
+  let reach = 4 * i32(max(mask & 3u, select(0u, GLOW_K, near_glow)));
+  for (var dy = -reach; dy <= reach; dy++) {
+    for (var dx = -reach; dx <= reach; dx++) {
+      let q = p + vec2<i32>(dx, dy);
+      let i = info_at(q);
+      var kq = f32(i.g & 3u);
+      var shine = vec3<f32>(0.0);
+      if ((i.g & LAMP) != 0u) {
+        shine = textureLoad(colour_tex, q, 0).rgb;
+      } else {
+        if (!near_glow) { continue; }
+        shine = glow_at(q) * GLOW_GAIN;
+        if (max(shine.r, max(shine.g, shine.b)) <= 0.0) { continue; }
+        kq = f32(GLOW_K);
+      }
+      let rr = 4.0 * kq + 0.3;
+      let d = length(vec2<f32>(f32(dx), f32(dy)));
+      if (d > rr || d == 0.0) { continue; }
+      let w = 1.0 - d / rr;
+      acc += shine * 255.0 * (w * w * 0.085 / (kq * kq));
+    }
+  }
+  return acc;
+}
+
+fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   let p = vec2<i32>(pos.xy);
   let me = info_at(p);
   let object = (me.g & OBJECT) != 0u;
@@ -128,23 +220,9 @@ fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     outline = is_object(p + vec2<i32>(-1, 0)) || is_object(p + vec2<i32>(1, 0)) || is_object(p + vec2<i32>(0, -1)) || is_object(p + vec2<i32>(0, 1));
   }
 
-  // halo: every lamp pixel within reach adds a little of its colour
   var acc = vec3<f32>(0.0);
   if (lit) {
-    let reach = 4 * i32(textureLoad(lamp_tex, p / 8, 0).r);
-    for (var dy = -reach; dy <= reach; dy++) {
-      for (var dx = -reach; dx <= reach; dx++) {
-        let q = p + vec2<i32>(dx, dy);
-        let i = info_at(q);
-        if ((i.g & LAMP) == 0u) { continue; }
-        let kq = f32(i.g & 3u);
-        let rr = 4.0 * kq + 0.3;
-        let d = length(vec2<f32>(f32(dx), f32(dy)));
-        if (d > rr || d == 0.0) { continue; }
-        let w = 1.0 - d / rr;
-        acc += textureLoad(colour_tex, q, 0).rgb * 255.0 * (w * w * 0.085 / (kq * kq));
-      }
-    }
+    if (fx) { acc = halo_fx(p); } else { acc = halo(p); }
   }
   let m = max(acc.r, max(acc.g, acc.b));
   let ground = ground_at(pos.xy);
@@ -162,6 +240,19 @@ fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   } else if ((me.g & SHADOW) != 0u) {
     out = ground * (1.0 - 120.0 / 255.0);
   }
+  // hit flash: an object or sprite pixel goes toward white, whatever the lighting made of it
+  let flash = me.g >> 8u;
+  if (object && flash != 0u) { out = mix(out, vec3<f32>(255.0), f32(flash) / 255.0); }
+  // effects go over everything: fx.a of the scene is hidden, fx.rgb is added
+  if (fx) {
+    let f = textureLoad(fx_tex, p, 0);
+    out = out * (1.0 - f.a) + f.rgb * 255.0;
+  }
   return vec4<f32>(out / 255.0, 1.0);
 }
 
+@fragment
+fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> { return light(pos, false); }
+
+@fragment
+fn fs_light_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> { return light(pos, true); }

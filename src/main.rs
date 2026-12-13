@@ -7,11 +7,13 @@
 //! Run `node tools/export.js` once first; it writes the `assets` folder this program loads.
 
 mod assets;
+mod effects;
 mod render;
 mod scene;
+mod sprites;
 
 use assets::Assets;
-use render::{Globals, Instance, Renderer, MAX_PUSHERS};
+use render::{Globals, Instance, Renderer, SpriteInstance, MAX_PUSHERS, PASSES};
 use scene::{Camera, Options, Scene};
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Instant};
 use winit::{
@@ -30,14 +32,21 @@ sprite-stack-engine [options]
   --bench           draw frames off-screen and print timings
   --compare         draw each object as the skill's viewer does, save out/<id>-<n>.png and count differing pixels
 
-  --scene NAME      city (default), or sway-test: a field of swaying cars with a walker pushing through them
-  --count N         objects in the scene (default 10000 in the city, 4000 in the sway test)
+  --scene NAME      city (default), sway-test: a field of swaying cars with a walker pushing through them,
+                    or sprite-test: the city with flat sprite characters, effects, flashes and a shake
+  --count N         objects in the scene (default 10000 in the city, 4000 in the sway test, 2500 in the sprite test)
+  --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists; the sprite test falls
+                    back to stand-in sheets it draws into out/sprites)
   --sway-object ID  sway-test: the object the field is made of (default car)
-  --turn DEG        sway-test with --bench: turn the camera, which otherwise looks straight on
+  --turn DEG        sway-test or sprite-test with --bench: turn the camera, which otherwise looks straight on
+  --look X,Y        the same: move the camera this many world px from the middle of the test
+  --particles N     sprite-test: keep about N more spark particles in the air, to time many of them
+  --no-shake        sprite-test: keep the camera steady when a hit lands
   --size WxH        low-res picture size for --bench (default 960x540)
   --fit             --bench: make the picture big enough to hold the whole city, so every object is in view
   --frames N        frames to draw (default 300; in a window: quit after N frames)
   --shot FILE       save the last frame as a PNG
+  --shot-scale N    make every pixel of that PNG N x N pixels (default 1)
   --scale N         window: screen pixels per picture pixel (default 2)
   --no-vsync        window: do not wait for the display
   --hidden          window: keep it invisible (for testing the window path)
@@ -55,8 +64,13 @@ struct Args {
     vsync: bool,
     top_first: bool,
     lit: bool,
-    sway_test: bool,
+    scene: Kind,
     sway_object: String,
+    sprites: Option<PathBuf>,
+    shot_scale: u32,
+    look: [f32; 2],
+    particles: usize,
+    shake: bool,
     count: Option<usize>,
     turn: f32,
     frames: Option<usize>,
@@ -64,6 +78,13 @@ struct Args {
     scale: f32,
     shot: Option<PathBuf>,
     assets: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    City,
+    SwayTest,
+    SpriteTest,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -75,8 +96,13 @@ fn parse_args() -> Result<Args, String> {
         vsync: true,
         top_first: true,
         lit: true,
-        sway_test: false,
+        scene: Kind::City,
         sway_object: "car".to_string(),
+        sprites: None,
+        shot_scale: 1,
+        look: [0.0, 0.0],
+        particles: 0,
+        shake: true,
         count: None,
         turn: 0.0,
         frames: None,
@@ -96,19 +122,29 @@ fn parse_args() -> Result<Args, String> {
             "--no-vsync" => a.vsync = false,
             "--bottom-up" => a.top_first = false,
             "--no-light" => a.lit = false,
+            "--no-shake" => a.shake = false,
+            "--particles" => a.particles = value("--particles")?.parse().map_err(|_| "--particles needs a number")?,
             "--count" => a.count = Some(value("--count")?.parse().map_err(|_| "--count needs a number")?),
             "--sway-object" => a.sway_object = value("--sway-object")?,
             "--turn" => a.turn = value("--turn")?.parse().map_err(|_| "--turn needs a number of degrees")?,
             "--scene" => {
-                a.sway_test = match value("--scene")?.as_str() {
-                    "city" => false,
-                    "sway-test" => true,
-                    other => return Err(format!("unknown scene {other}: there are city and sway-test")),
+                a.scene = match value("--scene")?.as_str() {
+                    "city" => Kind::City,
+                    "sway-test" => Kind::SwayTest,
+                    "sprite-test" => Kind::SpriteTest,
+                    other => return Err(format!("unknown scene {other}: there are city, sway-test and sprite-test")),
                 }
             }
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = value("--scale")?.parse().map_err(|_| "--scale needs a number")?,
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
+            "--shot-scale" => a.shot_scale = value("--shot-scale")?.parse::<u32>().map_err(|_| "--shot-scale needs a number")?.clamp(1, 16),
+            "--look" => {
+                let v = value("--look")?;
+                let (x, y) = v.split_once(',').ok_or("--look needs X,Y, for example 40,-20")?;
+                a.look = [x.parse().map_err(|_| "--look needs X,Y")?, y.parse().map_err(|_| "--look needs X,Y")?];
+            }
+            "--sprites" => a.sprites = Some(PathBuf::from(value("--sprites")?)),
             "--assets" => a.assets = PathBuf::from(value("--assets")?),
             "--size" => {
                 let v = value("--size")?;
@@ -123,10 +159,19 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn make_scene(args: &Args, assets: &Assets) -> Result<Scene, String> {
-    if args.sway_test {
-        Scene::sway_test(assets, &args.sway_object, args.count.unwrap_or(4000), 7)
-    } else {
-        Scene::city(assets, args.count.unwrap_or(10_000), 7)
+    match args.scene {
+        Kind::City => Scene::city(assets, args.count.unwrap_or(10_000), 7),
+        Kind::SwayTest => Scene::sway_test(assets, &args.sway_object, args.count.unwrap_or(4000), 7),
+        Kind::SpriteTest => {
+            let mut scene = Scene::sprite_test(assets, args.count.unwrap_or(2500), 7)?;
+            if let (Some(spark), true) = (assets.sprites.sheet("spark"), args.particles > 0) {
+                // a fountain of sparks over the stage; a spark lives 0.425 s on average
+                let shape = effects::Burst { scatter: 90.0, ..scene.effects.preset(spark) };
+                let pos = [scene.focus[0], scene.focus[1] + 100.0];
+                scene.effects.emitters.push(effects::Emitter { kind: spark, pos, height: 20.0, rate: args.particles as f32 / 0.425, left: f32::INFINITY, shape, owed: 0.0 });
+            }
+            Ok(scene)
+        }
     }
 }
 
@@ -148,6 +193,7 @@ fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline: boo
     Globals {
         view: [cam.view[0], cam.view[1], cam.squash, 0.0],
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
+        shake: [cam.shake[0].round(), cam.shake[1].round(), 0.0, 0.0],
         light: [light.sin(), -light.cos(), outline as u32 as f32, lit as u32 as f32],
         ground: [scene.streets.is_some() as u32 as f32, pitch[0], pitch[1], 0.0],
         ground2: [block[0], block[1], 0.0, 0.0],
@@ -193,25 +239,28 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
     let frames = args.frames.unwrap_or(300);
     let warm = 20.min(frames / 2);
     let mut instances: Vec<Instance> = Vec::new();
+    let (mut solid, mut effects): (Vec<SpriteInstance>, Vec<SpriteInstance>) = (Vec::new(), Vec::new());
     let (mut build, mut send, mut total, mut seen, mut drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut passes = [0f32; 4];
+    let (mut flat, mut particles) = (Vec::new(), Vec::new());
+    let mut passes = [0f32; PASSES];
     let mut pass_frames = 0;
 
     for n in 0..frames {
         scene.update(1.0 / 60.0);
         let (center, angle) = if args.fit {
             ([scene.world[0] * 0.5, scene.world[1] * 0.5 - 100.0], 0.0)
-        } else if args.sway_test {
-            // a still camera, so pictures saved at different times show only the wind and the pusher moving
-            ([scene.world[0] * 0.5, scene.world[1] * 0.5], args.turn.to_radians())
+        } else if args.scene != Kind::City {
+            // a still camera, so pictures saved at different times show only what the test moves
+            ([scene.focus[0] + args.look[0], scene.focus[1] + args.look[1]], args.turn.to_radians())
         } else {
             tour(&scene, scene.time * 4.0)
         };
-        let cam = Camera { center, angle, view: [w as f32, h as f32], squash: SQUASH };
+        let cam = Camera { center, angle, view: [w as f32, h as f32], squash: SQUASH, shake: if args.shake { scene.shake.offset } else { [0.0, 0.0] } };
         let t0 = Instant::now();
         let in_view = scene.emit(assets, &cam, &opts, &mut instances);
+        let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
         let t1 = Instant::now();
-        renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, None);
+        renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
         let t_sent = Instant::now();
         renderer.wait();
         let t2 = Instant::now();
@@ -223,8 +272,10 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
         total.push((t2 - t0).as_secs_f32() * 1e3);
         seen.push(in_view as f32);
         drawn.push(instances.len() as f32);
+        flat.push(flat_seen.0 as f32);
+        particles.push(flat_seen.1 as f32);
         if let Some(p) = renderer.pass_times() {
-            for i in 0..4 {
+            for i in 0..PASSES {
                 passes[i] += p[i];
             }
             pass_frames += 1;
@@ -236,21 +287,43 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
     println!("scene: {} objects, {} slices stored, atlas {} x {}", scene.objects.len(), assets.slice_count, assets::ATLAS_W, assets.atlas_h);
     println!("picture: {w} x {h} px, slices {} first, lighting {}", if args.top_first { "top" } else { "bottom" }, if args.lit { "on" } else { "off" });
     println!("in view: {:.0} objects, {:.0} slices drawn per frame", mean(&seen), mean(&drawn));
+    if !scene.sprites.is_empty() || mean(&particles) > 0.0 {
+        println!(
+            "flat sprites: {} sheets, {} sprites ({:.0} in view), {:.0} particles in view per frame, {} alive at the end",
+            assets.sprites.sheets.len(), scene.sprites.len(), mean(&flat), mean(&particles), scene.effects.particles.len()
+        );
+    }
     println!("build slice list (CPU):  {:.3} ms", mean(&build));
     println!("upload and submit (CPU):  {:.3} ms", mean(&send));
     println!("whole frame, CPU then GPU, waiting for the GPU to finish:  mean {:.3} ms, median {:.3} ms, worst 1% {:.3} ms  ({:.0} frames a second)",
         mean(&total), pick(0.5), pick(0.99), 1e3 / mean(&total));
     if pass_frames > 0 {
         let p = passes.map(|v| v / pass_frames as f32);
-        println!("GPU passes:  slices {:.3} ms, lamps {:.3} ms, spread {:.3} ms, light {:.3} ms  (sum {:.3} ms)", p[0], p[1], p[2], p[3], p.iter().sum::<f32>());
+        let fx = if p[4] > 0.0 { format!(", effects {:.3} ms", p[4]) } else { String::new() };
+        println!("GPU passes:  slices {:.3} ms, lamps {:.3} ms, spread {:.3} ms, light {:.3} ms{fx}  (sum {:.3} ms)", p[0], p[1], p[2], p[3], p.iter().sum::<f32>());
     } else {
         println!("GPU passes: this adapter has no timestamp queries");
     }
     if let Some(path) = &args.shot {
-        render::write_png(path, &renderer.read_picture(), w, h)?;
+        save_shot(path, &renderer.read_picture(), w, h, args.shot_scale)?;
         println!("saved {}", path.display());
     }
     Ok(())
+}
+
+/// Saves a picture with every pixel made `scale` x `scale` pixels, so small things can be looked at.
+fn save_shot(path: &std::path::Path, rgba: &[u8], w: u32, h: u32, scale: u32) -> Result<(), String> {
+    if scale <= 1 {
+        return render::write_png(path, rgba, w, h);
+    }
+    let mut big = Vec::with_capacity((w * h * scale * scale * 4) as usize);
+    for y in 0..h * scale {
+        for x in 0..w * scale {
+            let i = ((y / scale * w + x / scale) * 4) as usize;
+            big.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    render::write_png(path, &big, w * scale, h * scale)
 }
 
 fn compare(args: &Args, assets: &Assets) -> Result<(), String> {
@@ -267,9 +340,9 @@ fn compare(args: &Args, assets: &Assets) -> Result<(), String> {
             let pos = [def.pos[0] - v as f32 * 0.5, (def.pos[1] - v as f32 * 0.5) / SQUASH];
             let index = assets.def(&def.id).unwrap();
             let scene = Scene::single(index, pos, r.turn.to_radians(), r.t);
-            let cam = Camera { center: [0.0, 0.0], angle: 0.0, view: [v as f32, v as f32], squash: SQUASH };
+            let cam = Camera { center: [0.0, 0.0], angle: 0.0, view: [v as f32, v as f32], squash: SQUASH, shake: [0.0, 0.0] };
             scene.emit(assets, &cam, &opts, &mut instances);
-            renderer.draw(&globals(assets, &scene, &cam, true, true), &instances, None);
+            renderer.draw(&globals(assets, &scene, &cam, true, true), &instances, &[], &[], None);
             let got = renderer.read_picture();
             render::write_png(&PathBuf::from(format!("out/{}-{n}.png", def.id)), &got, v, v)?;
             let (want, rw, rh) = assets::read_png(&args.assets.join(format!("ref/{}-{n}.png", def.id)))?;
@@ -298,6 +371,8 @@ struct Demo {
     renderer: Renderer,
     scene: Scene,
     instances: Vec<Instance>,
+    solid: Vec<SpriteInstance>,
+    effects: Vec<SpriteInstance>,
     keys: HashSet<KeyCode>,
     center: [f32; 2],
     angle: f32,
@@ -346,12 +421,14 @@ impl App {
             surface,
             config,
             renderer,
-            center: [scene.world[0] * 0.5, scene.world[1] * 0.5],
+            center: scene.focus,
             scene,
             instances: Vec::new(),
+            solid: Vec::new(),
+            effects: Vec::new(),
             keys: HashSet::new(),
             angle: 0.0,
-            auto: !self.args.sway_test,
+            auto: self.args.scene == Kind::City,
             lit: self.args.lit,
             outline: true,
             scale: self.args.scale.max(0.1),
@@ -392,9 +469,10 @@ impl Demo {
 
         self.renderer.resize(((self.config.width as f32 / self.scale).ceil() as u32, (self.config.height as f32 / self.scale).ceil() as u32));
         let (w, h) = self.renderer.size();
-        let cam = Camera { center: self.center, angle: self.angle, view: [w as f32, h as f32], squash: SQUASH };
+        let cam = Camera { center: self.center, angle: self.angle, view: [w as f32, h as f32], squash: SQUASH, shake: self.scene.shake.offset };
         let t0 = Instant::now();
         let seen = self.scene.emit(assets, &cam, &Options { spacing: 1.0, top_first }, &mut self.instances);
+        self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
         let build = t0.elapsed().as_secs_f32() * 1e3;
 
         let texture = match self.surface.get_current_texture() {
@@ -406,7 +484,7 @@ impl Demo {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        self.renderer.draw(&globals(assets, &self.scene, &cam, self.lit, self.outline), &self.instances, Some((&view, self.scale < 1.0)));
+        self.renderer.draw(&globals(assets, &self.scene, &cam, self.lit, self.outline), &self.instances, &self.solid, &self.effects, Some((&view, self.scale < 1.0)));
         self.renderer.queue.present(texture);
         self.frame += 1;
         if self.frame % 30 == 0 {
@@ -486,7 +564,7 @@ impl ApplicationHandler for App {
         if self.args.frames.is_some_and(|n| demo.frame >= n) {
             if let Some(path) = &self.args.shot {
                 let (w, h) = demo.renderer.size();
-                self.error = render::write_png(path, &demo.renderer.read_picture(), w, h).err();
+                self.error = save_shot(path, &demo.renderer.read_picture(), w, h, self.args.shot_scale).err();
             }
             println!("drew {} frames in the window", demo.frame);
             event_loop.exit();
@@ -496,7 +574,16 @@ impl ApplicationHandler for App {
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
-    let assets = assets::load(&args.assets)?;
+    // The sprite test must run before there is any sprite art: with no folder named and none in the assets, it
+    // draws stand-in sheets into out/sprites (never into assets) and loads those.
+    let mut sprites = args.sprites.clone();
+    if args.scene == Kind::SpriteTest && sprites.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
+        let dir = PathBuf::from("out/sprites");
+        sprites::write_placeholders(&dir)?;
+        println!("no sprite art yet: using stand-in sheets drawn into {}", dir.display());
+        sprites = Some(dir);
+    }
+    let assets = assets::load(&args.assets, sprites.as_deref())?;
     if args.compare {
         return compare(&args, &assets);
     }

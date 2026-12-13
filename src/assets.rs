@@ -6,6 +6,7 @@
 //! The atlas alpha channel says what a pixel is: 0 empty, 255 plain, otherwise `2 + lamp + 2 * blink`, where `lamp` is 1
 //! for a colour that glows and `blink` is 1 + the index of the blinking lamp it belongs to (0 for none).
 
+use crate::sprites::{self, SpriteSet};
 use serde::Deserialize;
 use std::{fs::File, io::BufReader, path::Path};
 
@@ -192,6 +193,8 @@ pub struct Assets {
     pub atlas_h: u32,
     pub blinks: Vec<Blink>,
     pub slice_count: usize,
+    /// Flat sprite sheets; none at all when there is no sprites folder.
+    pub sprites: SpriteSet,
 }
 
 impl Assets {
@@ -291,7 +294,9 @@ fn pack_sheet(
     Ok((Sheet { slices }, reach))
 }
 
-pub fn load(dir: &Path) -> Result<Assets, String> {
+/// Loads the objects from `dir` and the flat sprites from `sprites` (a folder holding a `sprites.json`), or from
+/// `dir/sprites` if that exists when no folder is named. No sprites is not an error.
+pub fn load(dir: &Path, sprites: Option<&Path>) -> Result<Assets, String> {
     let text = std::fs::read_to_string(dir.join("objects.json"))
         .map_err(|e| format!("{}: {e}. Run `node tools/export.js` first.", dir.join("objects.json").display()))?;
     let manifest: ManifestJson = serde_json::from_str(&text).map_err(|e| format!("objects.json: {e}"))?;
@@ -363,5 +368,10 @@ pub fn load(dir: &Path) -> Result<Assets, String> {
     }
     let atlas_h = (packer.y + packer.row).max(1);
     packer.data.resize((atlas_h * ATLAS_W * 4) as usize, 0);
-    Ok(Assets { defs, refs: manifest.refs, background: manifest.background, atlas: packer.data, atlas_h, blinks, slice_count })
+    let sprites = match sprites {
+        Some(folder) => sprites::load(folder)?,
+        None if dir.join("sprites/sprites.json").is_file() => sprites::load(&dir.join("sprites"))?,
+        None => SpriteSet::empty(),
+    };
+    Ok(Assets { defs, refs: manifest.refs, background: manifest.background, atlas: packer.data, atlas_h, blinks, slice_count, sprites })
 }

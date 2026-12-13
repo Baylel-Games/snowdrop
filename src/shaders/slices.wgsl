@@ -12,6 +12,7 @@
 struct Globals {
   view: vec4<f32>,     // width, height of the low-res picture, squash, unused
   cam: vec4<f32>,      // centre x, y in the world, cos and sin of the camera turn
+  shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), unused
   light: vec4<f32>,
   ground: vec4<f32>,
   ground2: vec4<f32>,
@@ -37,6 +38,7 @@ struct Instance {
   @location(3) ltd: vec4<f32>,      // lift in px, the object's animation time, depth, bend in px at a full lean
   @location(4) rect: vec4<u32>,     // x, y in the atlas and width, height of the trimmed slice
   @location(5) misc: vec4<i32>,     // trimmed rectangle's corner relative to the pivot, height, flags
+                                    // (blink base | light scale << 6 | shadow 256 | flash 0..63 << 9)
 }
 
 struct Varying {
@@ -82,7 +84,7 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   let rel = in.anchor - g.cam.xy;
   let turned = vec2<f32>(rel.x * g.cam.z - rel.y * g.cam.w, rel.x * g.cam.w + rel.y * g.cam.z);
   // the object snaps to whole pixels; its slices and parts then keep their places relative to each other
-  let anchor = floor(vec2<f32>(turned.x + g.view.x * 0.5, turned.y * squash + g.view.y * 0.5) + 0.5);
+  let anchor = floor(vec2<f32>(turned.x + g.view.x * 0.5, turned.y * squash + g.view.y * 0.5) + 0.5) + g.shake.xy;
   var c = anchor + vec2<f32>(in.part.x * in.rot.x - in.part.y * in.rot.y, (in.part.x * in.rot.y + in.part.y * in.rot.x) * squash);
   if ((in.misc.w & 256) != 0) { c += vec2<f32>(in.ltd.x); } else { c.y -= in.ltd.x; }
   if (in.ltd.w != 0.0) {
@@ -143,6 +145,8 @@ fn fs(in: Varying) -> Targets {
     }
   }
   out.colour = vec4<f32>(colour, 1.0);
-  out.info = vec4<u32>(u32(in.misc.z), OBJECT | (lamp * LAMP) | ((flags >> 6u) & 3u), 0u, 0u);
+  // the flash (0..63 here, 0..255 in the info picture's high byte) is applied by the light pass, after the lighting
+  let flash = ((flags >> 9u) & 63u) * 255u / 63u;
+  out.info = vec4<u32>(u32(in.misc.z), OBJECT | (lamp * LAMP) | ((flags >> 6u) & 3u) | (flash << 8u), 0u, 0u);
   return out;
 }

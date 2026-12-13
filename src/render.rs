@@ -1,9 +1,11 @@
-//! The GPU side. One frame is four passes over a low-res picture, then an optional stretch to the window:
+//! The GPU side. One frame is four or five passes over a low-res picture, then an optional stretch to the window:
 //!
-//! 1. `slices`  every slice of every object, one instanced quad each, into colour + info + depth
-//! 2. `lamps`   1/8 size: which blocks hold glowing pixels
-//! 3. `spread`  1/8 size: the same, widened, so the next pass knows where a halo can reach
-//! 4. `light`   lighting, outline, halo, ground and shadows, per pixel
+//! 1. `slices`   every slice of every object, one instanced quad each, into colour + info + depth; then the solid
+//!               flat sprites (characters and their blob shadows) into the same three targets
+//! 2. `effects`  only when there are any: blended flat sprites, tested against that depth, into `fx` + `glow`
+//! 3. `lamps`    1/8 size: which blocks hold glowing pixels
+//! 4. `spread`   1/8 size: the same, widened, so the next pass knows where a halo can reach
+//! 5. `light`    lighting, outline, halo, ground and shadows, per pixel, with the effects laid over the result
 //!
 //! The picture is low-res on purpose: one picture pixel is one slice pixel, as in the skill's viewer.
 
@@ -21,6 +23,35 @@ pub const DEPTH_RANGE: f32 = 1024.0;
 pub const FLAG_SHADOW: i16 = 256;
 /// Room in `Globals` for things that push swaying objects aside.
 pub const MAX_PUSHERS: usize = 16;
+/// `Instance::misc[3]` bits for a flash of 0..1: 63 steps toward white, above the shadow bit.
+pub fn flash_flags(flash: f32) -> i16 {
+    ((flash.clamp(0.0, 1.0) * 63.0 + 0.5) as i16) << 9
+}
+
+/// `SpriteInstance::misc[3]` bits.
+pub const SPRITE_ADDITIVE: i16 = 1;
+pub const SPRITE_GLOW: i16 = 2;
+/// A blob shadow: `misc[0..2]` are its radii and nothing is read from the atlas.
+pub const SPRITE_BLOB: i16 = 4;
+
+/// One flat sprite on screen (a character, its blob shadow, an effect or a particle). 48 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct SpriteInstance {
+    /// The ground point in the world.
+    pub anchor: [f32; 2],
+    /// Px above the ground (for a blob shadow: how far it slides), scale, spin on screen in radians, and px added
+    /// to the depth so an effect is not cut by the thing it sits on.
+    pub lss: [f32; 4],
+    /// x, y in the sprite atlas and width, height of the cell.
+    pub rect: [u16; 4],
+    /// The cell's pivot x, y (blob: radii x, y), the height the lighting sees, flags.
+    pub misc: [i16; 4],
+    /// Multiplies the colour; the last byte is the opacity (effects only).
+    pub tint: [u8; 4],
+    /// Flash toward white 0..255, then unused.
+    pub extra: [u8; 4],
+}
 
 /// One slice on screen. 64 bytes.
 #[repr(C)]
@@ -37,7 +68,8 @@ pub struct Instance {
     pub ltd: [f32; 4],
     /// x, y in the atlas and width, height of the trimmed slice.
     pub rect: [u16; 4],
-    /// Trimmed rectangle's corner relative to the pivot (x, y), height, flags: blink base | light scale << 6 | shadow.
+    /// Trimmed rectangle's corner relative to the pivot (x, y), height, flags: blink base | light scale << 6 | shadow
+    /// | `flash_flags`.
     pub misc: [i16; 4],
 }
 
@@ -48,6 +80,8 @@ pub struct Globals {
     pub view: [f32; 4],
     /// Camera centre x, y in the world, cos and sin of its turn.
     pub cam: [f32; 4],
+    /// Screen shake: whole px the picture is knocked aside this frame (x, y), then unused.
+    pub shake: [f32; 4],
     /// Light direction x, y on screen, outline on, lighting on.
     pub light: [f32; 4],
     /// 0 flat colour / 1 city streets, street pitch x, y, unused.
@@ -66,6 +100,9 @@ pub struct Globals {
     pub pushers: [[f32; 4]; MAX_PUSHERS],
     pub blink: [[f32; 4]; 128],
 }
+
+/// The passes `Renderer::pass_times` reports, in order.
+pub const PASSES: usize = 5;
 
 pub async fn open_gpu(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
     let adapter = instance
@@ -93,6 +130,8 @@ struct Targets {
     depth: wgpu::TextureView,
     lamps: wgpu::TextureView,
     spread: wgpu::TextureView,
+    fx: wgpu::TextureView,
+    glow: wgpu::TextureView,
     picture: wgpu::Texture,
     picture_view: wgpu::TextureView,
     lamps_bind: wgpu::BindGroup,
@@ -109,14 +148,24 @@ pub struct Renderer {
     capacity: usize,
     slices_bind: wgpu::BindGroup,
     slices: wgpu::RenderPipeline,
+    /// Solid sprites then effects, each with room for `.1` instances.
+    sprite_buffers: [(wgpu::Buffer, usize); 2],
+    sprites_bind: wgpu::BindGroup,
+    sprites: wgpu::RenderPipeline,
+    effects: wgpu::RenderPipeline,
     lamps: wgpu::RenderPipeline,
     spread: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
+    /// The lamps and light passes for a frame with effects: they read the effects pass's two pictures as well.
+    lamps_fx: wgpu::RenderPipeline,
+    light_fx: wgpu::RenderPipeline,
     blit: Option<wgpu::RenderPipeline>,
     layouts: [wgpu::BindGroupLayout; 4],
     samplers: [wgpu::Sampler; 2],
     targets: Targets,
-    /// Timestamp queries around the four passes, when the adapter has them.
+    /// Whether the last frame had an effects pass.
+    fx_drawn: bool,
+    /// Timestamp queries around the passes, when the adapter has them.
     timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
     pub max_size: u32,
 }
@@ -194,13 +243,17 @@ impl Renderer {
         if assets.atlas_h > max_size {
             return Err(format!("the atlas is {} px tall, this adapter allows {max_size}", assets.atlas_h));
         }
+        let set = &assets.sprites;
+        if set.atlas_w > max_size || set.atlas_h > max_size {
+            return Err(format!("the sprite atlas is {} x {} px, this adapter allows {max_size}", set.atlas_w, set.atlas_h));
+        }
         let float = wgpu::TextureSampleType::Float { filterable: false };
         let uint = wgpu::TextureSampleType::Uint;
         let bgl = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
         let slices_layout = bgl("slices", &[uniform_entry(), tex_entry(1, float)]);
-        let lamps_layout = bgl("lamps", &[tex_entry(2, uint)]);
+        let lamps_layout = bgl("lamps", &[tex_entry(2, uint), tex_entry(5, float)]);
         let spread_layout = bgl("spread", &[tex_entry(3, uint)]);
-        let light_layout = bgl("light", &[uniform_entry(), tex_entry(1, float), tex_entry(2, uint), tex_entry(3, uint)]);
+        let light_layout = bgl("light", &[uniform_entry(), tex_entry(1, float), tex_entry(2, uint), tex_entry(3, uint), tex_entry(4, float), tex_entry(5, float)]);
         let blit_layout = bgl(
             "blit",
             &[
@@ -251,9 +304,52 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // Flat sprites share the slices' bind group layout (globals + an atlas) and differ in what they write:
+        // solid ones colour, info and depth like a slice; effects two blended pictures, reading depth only.
+        let sprites_module = device.create_shader_module(wgpu::include_wgsl!("shaders/sprites.wgsl"));
+        let sprite_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Uint16x4, 3 => Sint16x4, 4 => Unorm8x4, 5 => Unorm8x4];
+        let blended = |blend| Some(wgpu::ColorTargetState { format: COLOUR, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL });
+        let adding = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let sprite_pipeline = |label: &str, entry: &str, write_depth: bool, targets: &[Option<wgpu::ColorTargetState>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &sprites_module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<SpriteInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &sprite_attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(write_depth),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &sprites_module, entry_point: Some(entry), compilation_options: Default::default(), targets }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let sprites = sprite_pipeline("sprites", "fs_solid", true, &[target(COLOUR), target(INFO)]);
+        let effects = sprite_pipeline(
+            "effects",
+            "fs_fx",
+            false,
+            &[blended(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), blended(wgpu::BlendState { color: adding, alpha: adding })],
+        );
         let lamps = full_screen(&device, "lamps", &lamps_layout, &light_module, "fs_lamps", LAMPS);
         let spread = full_screen(&device, "spread", &spread_layout, &light_module, "fs_spread", LAMPS);
         let light = full_screen(&device, "light", &light_layout, &light_module, "fs_light", COLOUR);
+        let lamps_fx = full_screen(&device, "lamps fx", &lamps_layout, &light_module, "fs_lamps_fx", LAMPS);
+        let light_fx = full_screen(&device, "light fx", &light_layout, &light_module, "fs_light_fx", COLOUR);
         let blit = window_format.map(|f| full_screen(&device, "blit", &blit_layout, &blit_module, "fs", f));
 
         let atlas = device.create_texture_with_data(
@@ -286,6 +382,31 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())) },
             ],
         });
+        let sprite_atlas = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("sprite atlas"),
+                size: wgpu::Extent3d { width: set.atlas_w, height: set.atlas_h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &set.atlas,
+        );
+        let sprites_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprites"),
+            layout: &slices_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sprite_atlas.create_view(&Default::default())) },
+            ],
+        });
+        let sprite_buffers = [(Self::sprite_buffer(&device, 1 << 10), 1 << 10), (Self::sprite_buffer(&device, 1 << 12), 1 << 12)];
         let sampler = |filter| {
             device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: filter, min_filter: filter, ..Default::default() })
         };
@@ -293,13 +414,46 @@ impl Renderer {
         let capacity = 1 << 16;
         let instances = Self::instance_buffer(&device, capacity);
         let timing = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
-            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 8 });
-            let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 64, usage, mapped_at_creation: false });
+            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: PASSES as u32 * 2 });
+            let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: PASSES as u64 * 16, usage, mapped_at_creation: false });
             (set, buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ))
         });
         let layouts = [lamps_layout, spread_layout, light_layout, blit_layout];
         let targets = Self::targets(&device, &layouts, &globals, &samplers, size);
-        Ok(Renderer { device, queue, globals, instances, capacity, slices_bind, slices, lamps, spread, light, blit, layouts, samplers, targets, timing, max_size })
+        Ok(Renderer {
+            device,
+            queue,
+            globals,
+            instances,
+            capacity,
+            slices_bind,
+            slices,
+            sprite_buffers,
+            sprites_bind,
+            sprites,
+            effects,
+            lamps,
+            spread,
+            light,
+            lamps_fx,
+            light_fx,
+            blit,
+            layouts,
+            samplers,
+            targets,
+            fx_drawn: false,
+            timing,
+            max_size,
+        })
+    }
+
+    fn sprite_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprites"),
+            size: (capacity * std::mem::size_of::<SpriteInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     }
 
     fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -334,21 +488,21 @@ impl Renderer {
         let depth = view(&make("depth", DEPTH, w, h, wgpu::TextureUsages::RENDER_ATTACHMENT));
         let lamps = view(&make("lamps", LAMPS, sw, sh, drawn));
         let spread = view(&make("spread", LAMPS, sw, sh, drawn));
+        let fx = view(&make("fx", COLOUR, w, h, drawn));
+        let glow = view(&make("glow", COLOUR, w, h, drawn));
+        let uniform = wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() };
         let picture = make("picture", COLOUR, w, h, drawn | wgpu::TextureUsages::COPY_SRC);
         let picture_view = view(&picture);
         fn tex(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
         }
         let bind = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
-        let lamps_bind = bind(&layouts[0], &[tex(2, &info)]);
+        let lamps_bind = bind(&layouts[0], &[tex(2, &info), tex(5, &glow)]);
         let spread_bind = bind(&layouts[1], &[tex(3, &lamps)]);
-        let light_bind = bind(
-            &layouts[2],
-            &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }, tex(1, &colour), tex(2, &info), tex(3, &spread)],
-        );
+        let light_bind = bind(&layouts[2], &[uniform, tex(1, &colour), tex(2, &info), tex(3, &spread), tex(4, &fx), tex(5, &glow)]);
         let blit = |s: &wgpu::Sampler| bind(&layouts[3], &[tex(0, &picture_view), wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) }]);
         let blit_bind = [blit(&samplers[0]), blit(&samplers[1])];
-        Targets { size, colour, info, depth, lamps, spread, picture, picture_view, lamps_bind, spread_bind, light_bind, blit_bind }
+        Targets { size, colour, info, depth, lamps, spread, fx, glow, picture, picture_view, lamps_bind, spread_bind, light_bind, blit_bind }
     }
 
     /// Size of the low-res picture.
@@ -364,13 +518,24 @@ impl Renderer {
     }
 
     /// Draws one frame into the low-res picture and, when `window` is given, stretches it over that view.
-    pub fn draw(&mut self, globals: &Globals, instances: &[Instance], window: Option<(&wgpu::TextureView, bool)>) {
+    /// `sprites` are the solid flat sprites and blob shadows, `effects` the blended ones, drawn in the order given.
+    pub fn draw(
+        &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
+    ) {
+        self.fx_drawn = !effects.is_empty();
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(globals));
         if instances.len() > self.capacity {
             self.capacity = instances.len().next_power_of_two();
             self.instances = Self::instance_buffer(&self.device, self.capacity);
         }
         self.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
+        for ((buffer, capacity), list) in self.sprite_buffers.iter_mut().zip([sprites, effects]) {
+            if list.len() > *capacity {
+                *capacity = list.len().next_power_of_two();
+                *buffer = Self::sprite_buffer(&self.device, *capacity);
+            }
+            self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(list));
+        }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
@@ -384,7 +549,8 @@ impl Renderer {
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    // the depth is kept only when an effects pass is coming to test against it
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: if effects.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: stamps(&self.timing, 0),
@@ -397,11 +563,39 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.instances.slice(..));
                 pass.draw(0..4, 0..instances.len() as u32);
             }
+            if !sprites.is_empty() {
+                pass.set_pipeline(&self.sprites);
+                pass.set_bind_group(0, &self.sprites_bind, &[]);
+                pass.set_vertex_buffer(0, self.sprite_buffers[0].0.slice(..));
+                pass.draw(0..4, 0..sprites.len() as u32);
+            }
+        }
+        if !effects.is_empty() {
+            let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("effects"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment { view: &t.fx, depth_slice: None, resolve_target: None, ops: clear }),
+                    Some(wgpu::RenderPassColorAttachment { view: &t.glow, depth_slice: None, resolve_target: None, ops: clear }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: stamps(&self.timing, 4),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.effects);
+            pass.set_bind_group(0, &self.sprites_bind, &[]);
+            pass.set_vertex_buffer(0, self.sprite_buffers[1].0.slice(..));
+            pass.draw(0..4, 0..effects.len() as u32);
         }
         for (slot, view, pipeline, bind) in [
-            (1, &t.lamps, &self.lamps, &t.lamps_bind),
+            (1, &t.lamps, if self.fx_drawn { &self.lamps_fx } else { &self.lamps }, &t.lamps_bind),
             (2, &t.spread, &self.spread, &t.spread_bind),
-            (3, &t.picture_view, &self.light, &t.light_bind),
+            (3, &t.picture_view, if self.fx_drawn { &self.light_fx } else { &self.light }, &t.light_bind),
         ] {
             let mut pass = colour_pass(&mut encoder, view, &self.timing, slot);
             pass.set_pipeline(pipeline);
@@ -415,8 +609,10 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         if let Some((set, resolve, read)) = &self.timing {
-            encoder.resolve_query_set(set, 0..8, resolve, 0);
-            encoder.copy_buffer_to_buffer(resolve, 0, read, 0, 64);
+            // the effects pass has the last two queries; a frame without one leaves them unwritten and unread
+            let passes = if self.fx_drawn { PASSES } else { PASSES - 1 } as u32;
+            encoder.resolve_query_set(set, 0..passes * 2, resolve, 0);
+            encoder.copy_buffer_to_buffer(resolve, 0, read, 0, passes as u64 * 16);
         }
         self.queue.submit([encoder.finish()]);
     }
@@ -426,17 +622,19 @@ impl Renderer {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
-    /// Milliseconds the GPU spent in the slices, lamps, spread and light passes of the last frame. Blocks.
-    pub fn pass_times(&self) -> Option<[f32; 4]> {
+    /// Milliseconds the GPU spent in the slices (with the solid sprites), lamps, spread, light and effects passes
+    /// of the last frame; 0 for effects when there were none. Blocks.
+    pub fn pass_times(&self) -> Option<[f32; PASSES]> {
         let (_, _, read) = self.timing.as_ref()?;
         read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         self.wait();
-        let mut out = [0f32; 4];
+        let mut out = [0f32; PASSES];
         {
             let view = read.slice(..).get_mapped_range().expect("timing buffer is mapped");
             let ticks: &[u64] = bytemuck::cast_slice(&view);
             let ns = self.queue.get_timestamp_period();
-            for (n, o) in out.iter_mut().enumerate() {
+            let passes = if self.fx_drawn { PASSES } else { PASSES - 1 };
+            for (n, o) in out.iter_mut().enumerate().take(passes) {
                 *o = ticks[n * 2 + 1].wrapping_sub(ticks[n * 2]) as f32 * ns / 1e6;
             }
         }
