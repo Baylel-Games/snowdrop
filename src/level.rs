@@ -18,7 +18,7 @@
 use crate::assets::Assets;
 use crate::collide::{Collider, Shape};
 use crate::effects::Effects;
-use crate::scene::{Meadow, Motion, Object, Scene, Wind};
+use crate::scene::{Light, Meadow, Motion, Object, Scene, Wind};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -73,6 +73,13 @@ pub struct Level {
     pub wind: Wind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meadow: Option<Meadow>,
+    /// The time of day the level starts at, 0..1, and the seconds a whole day takes (0: it stands still).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<f32>,
+    #[serde(default)]
+    pub day_secs: f32,
+    #[serde(default)]
+    pub lights: Vec<Light>,
     /// The ids of the objects used; `objects` name them by their place in this list.
     pub ids: Vec<String>,
     pub objects: Vec<Vec<f32>>,
@@ -111,6 +118,9 @@ impl Level {
             focus: scene.focus,
             wind: scene.wind,
             meadow: scene.meadow,
+            day: scene.day,
+            day_secs: scene.day_secs,
+            lights: scene.lights.clone(),
             ids,
             objects,
             marks: BTreeMap::new(),
@@ -179,6 +189,8 @@ impl Level {
         scene.wind = self.wind;
         scene.meadow = self.meadow;
         scene.focus = self.focus;
+        (scene.day, scene.day_secs) = (self.day, self.day_secs);
+        scene.lights = self.lights.clone();
         scene.update(0.0);
         Ok(scene)
     }

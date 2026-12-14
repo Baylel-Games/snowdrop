@@ -65,6 +65,47 @@ impl Default for Wind {
     }
 }
 
+/// A light standing in the world: a lantern, a fire. Within `radius` px of it the ground, objects and characters
+/// are taken back toward the colours they were painted, tinted by `colour`: it shows by night, hardly by day.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Light {
+    pub pos: [f32; 2],
+    pub radius: f32,
+    /// 0..1 each.
+    pub colour: [f32; 3],
+    /// 0..1: how bright it is at its middle by night.
+    pub strength: f32,
+}
+
+/// What the time of day does to the picture: every pixel (but a lamp's) is multiplied by `mul` and has `add`
+/// (0..255) added; `dark` 0..1 is how much the lights count.
+#[derive(Clone, Copy)]
+pub struct Sky {
+    pub mul: [f32; 3],
+    pub add: [f32; 3],
+    pub dark: f32,
+}
+
+impl Sky {
+    /// The meadow's dusk: the low sun warms what it lights and the dark goes toward violet.
+    pub const DUSK: Sky = Sky { mul: [1.08, 0.95, 0.80], add: [8.0, 2.0, 12.0], dark: 0.35 };
+
+    /// The sky at a time of day: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset.
+    pub fn at(day: f32) -> Sky {
+        const NIGHT: Sky = Sky { mul: [0.34, 0.42, 0.66], add: [3.0, 5.0, 18.0], dark: 1.0 };
+        const DAWN: Sky = Sky { mul: [0.92, 0.80, 0.82], add: [12.0, 5.0, 12.0], dark: 0.45 };
+        const NOON: Sky = Sky { mul: [1.0, 1.0, 0.97], add: [0.0, 0.0, 0.0], dark: 0.0 };
+        const KEYS: [(f32, Sky); 8] = [(0.0, NIGHT), (0.20, NIGHT), (0.27, DAWN), (0.38, NOON), (0.62, NOON), (0.75, Sky::DUSK), (0.86, NIGHT), (1.0, NIGHT)];
+        let t = day.rem_euclid(1.0);
+        let n = KEYS.iter().position(|k| k.0 > t).unwrap_or(KEYS.len() - 1).max(1);
+        let (a, b) = (KEYS[n - 1], KEYS[n]);
+        let f = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+        let f = f * f * (3.0 - 2.0 * f);
+        let mix = |x: [f32; 3], y: [f32; 3]| [0, 1, 2].map(|i| x[i] + (y[i] - x[i]) * f);
+        Sky { mul: mix(a.1.mul, b.1.mul), add: mix(a.1.add, b.1.add), dark: a.1.dark + (b.1.dark - a.1.dark) * f }
+    }
+}
+
 /// Something swaying objects lean away from, such as a character walking through grass.
 #[derive(Clone, Copy)]
 pub struct Pusher {
@@ -235,6 +276,13 @@ pub struct Scene {
     /// The field scene's ground; `None` everywhere else.
     pub meadow: Option<Meadow>,
     pub time: f32,
+    /// The time of day, 0..1 (0 midnight, 0.5 noon): it colours the whole picture and brings the lights up at
+    /// night. `None`: no time of day (a meadow then gets its dusk, anything else is left as painted).
+    pub day: Option<f32>,
+    /// Seconds a whole day takes; 0 and the time of day stands still.
+    pub day_secs: f32,
+    /// Lights standing in the world. Only the `render::MAX_LIGHTS` nearest the camera shine.
+    pub lights: Vec<Light>,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
     /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
@@ -369,6 +417,9 @@ impl Scene {
             streets,
             meadow: None,
             time: 0.0,
+            day: None,
+            day_secs: 0.0,
+            lights: Vec::new(),
             wind: Wind::default(),
             pushers: Vec::new(),
             pusher_object: None,
@@ -548,6 +599,15 @@ impl Scene {
         Ok(scene)
     }
 
+    /// The sky now: the time of day's if there is one, dusk over a meadow, otherwise none.
+    pub fn sky(&self) -> Option<Sky> {
+        match (self.day, &self.meadow) {
+            (Some(day), _) => Some(Sky::at(day)),
+            (None, Some(_)) => Some(Sky::DUSK),
+            _ => None,
+        }
+    }
+
     /// Looks again at where the still objects stand. `update` does it by itself when objects were added or taken
     /// away; call it after moving one that is `Motion::Still`.
     pub fn regrid(&mut self) {
@@ -559,6 +619,9 @@ impl Scene {
             self.regrid();
         }
         self.time += dt;
+        if let (Some(day), true) = (self.day, self.day_secs > 0.0) {
+            self.day = Some((day + dt / self.day_secs).rem_euclid(1.0));
+        }
         let (world, time) = (self.world, self.time);
         for o in &mut self.objects {
             o.motion.step(&mut o.pos, &mut o.turn, world, time, dt);

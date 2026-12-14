@@ -26,6 +26,8 @@ pub const FLAG_SHADOW: i16 = 256;
 pub const FLAG_SCALED: i16 = i16::MIN;
 /// Room in `Globals` for things that push swaying objects aside.
 pub const MAX_PUSHERS: usize = 16;
+/// Lights the light pass can shine at once: the scene's nearest to the camera.
+pub const MAX_LIGHTS: usize = 16;
 /// `Instance::misc[3]` bits for a flash of 0..1: 63 steps toward white, above the shadow bit.
 pub fn flash_flags(flash: f32) -> i16 {
     ((flash.clamp(0.0, 1.0) * 63.0 + 0.5) as i16) << 9
@@ -103,6 +105,14 @@ pub struct Globals {
     /// Things swaying objects lean away from: x, y in the world, radius in px, strength (1 leans a top right over).
     pub pushers: [[f32; 4]; MAX_PUSHERS],
     pub blink: [[f32; 4]; 128],
+    /// The time of day's colour: every pixel but a lamp's is multiplied by rgb (w: 1 if there is a grade at all)...
+    pub grade_mul: [f32; 4],
+    /// ...and has this added, 0..255 (w: number of lights in use).
+    pub grade_add: [f32; 4],
+    /// Lights: x, y in the world, radius in px, strength 0..1 (how far it takes what it lights back to its own colours).
+    pub lights: [[f32; 4]; MAX_LIGHTS],
+    /// Their colours, 0..1.
+    pub light_col: [[f32; 4]; MAX_LIGHTS],
 }
 
 /// The passes `Renderer::pass_times` reports, in order.

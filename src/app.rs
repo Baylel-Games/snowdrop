@@ -4,7 +4,7 @@
 
 use crate::assets::{self, Assets};
 use crate::pad::Pads;
-use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_PUSHERS, PASSES};
+use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::scene::{Camera, Options, Scene};
 use crate::sprites;
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Instant};
@@ -46,6 +46,8 @@ pub const OPTIONS: &str = "\
   --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists)
   --tilt DEG        how steeply the camera looks down, in degrees above the ground (default 48.6, or what the scene asks for; 90 is straight
                     down, 25 the lowest). In a window T and G change it
+  --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
+                    runs the day forward
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
   --no-shake        --bench: keep the camera steady when a hit lands
@@ -63,7 +65,7 @@ pub const OPTIONS: &str = "\
   --no-light        skip lighting and halos
   --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
 
-Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, L lighting, O outline, Esc quit.
+Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, L lighting, O outline, Esc quit.
 Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger is the first
 action, B or a bumper the second, Start starts again.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
@@ -88,6 +90,7 @@ pub struct Args {
     pub count: Option<usize>,
     pub turn: f32,
     pub tilt: Option<f32>,
+    pub day: Option<f32>,
     pub frames: Option<usize>,
     pub size: (u32, u32),
     pub scale: Option<f32>,
@@ -119,6 +122,7 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
         count: None,
         turn: 0.0,
         tilt: None,
+        day: None,
         frames: None,
         size: (960, 540),
         scale: None,
@@ -148,6 +152,7 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
             "--sway-object" => a.sway_object = value("--sway-object")?,
             "--turn" => a.turn = value("--turn")?.parse().map_err(|_| "--turn needs a number of degrees")?,
             "--tilt" => a.tilt = Some(value("--tilt")?.parse::<f32>().map_err(|_| "--tilt needs a number of degrees")?.clamp(MIN_TILT, 90.0)),
+            "--day" => a.day = Some(value("--day")?.parse::<f32>().map_err(|_| "--day needs a number from 0 to 1")?.rem_euclid(1.0)),
             "--scene" => a.scene = Some(value("--scene")?),
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
@@ -279,7 +284,30 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
     for (to, p) in pushers.iter_mut().zip(&scene.pushers) {
         *to = [p.pos[0], p.pos[1], p.radius.max(1e-3), p.strength];
     }
+    // the time of day, and the lights nearest the middle of the picture
+    let sky = scene.sky();
+    let dark = sky.map_or(0.0, |s| s.dark);
+    let mut lights = [[0f32; 4]; MAX_LIGHTS];
+    let mut light_col = [[0f32; 4]; MAX_LIGHTS];
+    let mut count = 0;
+    if lit && dark > 0.0 {
+        let far = |l: &crate::scene::Light| (l.pos[0] - cam.center[0]).powi(2) + (l.pos[1] - cam.center[1]).powi(2);
+        let mut nearest: Vec<&crate::scene::Light> = scene.lights.iter().collect();
+        if nearest.len() > MAX_LIGHTS {
+            nearest.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        }
+        for l in nearest.into_iter().take(MAX_LIGHTS) {
+            lights[count] = [l.pos[0], l.pos[1], l.radius.max(1.0), (l.strength * dark).clamp(0.0, 1.0)];
+            light_col[count] = [l.colour[0], l.colour[1], l.colour[2], 0.0];
+            count += 1;
+        }
+    }
+    let (mul, add) = sky.map_or(([1.0; 3], [0.0; 3]), |s| (s.mul, s.add));
     Globals {
+        grade_mul: [mul[0], mul[1], mul[2], sky.is_some() as u32 as f32],
+        grade_add: [add[0], add[1], add[2], count as f32],
+        lights,
+        light_col,
         view: [cam.view[0], cam.view[1], cam.squash, 0.0],
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
         shake: [cam.shake[0].round(), cam.shake[1].round(), 0.0, 0.0],
@@ -316,6 +344,9 @@ fn mean(v: &[f32]) -> f32 {
 
 fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let Setup { mut scene, mut play, tour: touring, keep_in: kept, tilt, .. } = make(args, assets)?;
+    if let Some(day) = args.day {
+        (scene.day, scene.day_secs) = (Some(day), 0.0);
+    }
     let mut renderer = headless(assets, args.size)?;
     if args.fit {
         let want = (scene.world[0].ceil() as u32 + 64, (scene.world[1] * SQUASH).ceil() as u32 + 320);
@@ -547,7 +578,10 @@ impl App<'_> {
         let info = adapter.get_info();
         println!("adapter: {} ({:?}), window format {:?}", info.name, info.backend, config.format);
         let renderer = Renderer::new(&adapter, device, queue, &self.assets, Some(config.format), (64, 64))?;
-        let Setup { scene, play, tour, keep_in, scale, tilt } = (self.make)(&self.args, &self.assets)?;
+        let Setup { mut scene, play, tour, keep_in, scale, tilt } = (self.make)(&self.args, &self.assets)?;
+        if let Some(day) = self.args.day {
+            (scene.day, scene.day_secs) = (Some(day), 0.0);
+        }
         let now = Instant::now();
         Ok(Demo {
             window,
@@ -599,13 +633,19 @@ impl Demo {
         self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
         self.pressed = [self.pressed[0] || pad.primary, self.pressed[1] || pad.secondary, self.pressed[2] || pad.restart];
         let (squash, spacing) = tilted(self.tilt);
+        if self.keys.contains(&KeyCode::KeyN) {
+            // a day in ten seconds while N is held
+            self.scene.day = Some((self.scene.day.unwrap_or(0.75) + dt / 10.0).rem_euclid(1.0));
+        }
         if mx != 0.0 || my != 0.0 || spin != 0.0 {
             self.auto = false;
         }
         let [primary, secondary, again] = std::mem::take(&mut self.pressed);
         // start again: when asked, and when the game says it is lost
         if !self.script && self.play.as_ref().is_some_and(|play| again || play.lost()) {
-            if let Ok(Setup { scene, play: Some(play), .. }) = make(args, assets) {
+            if let Ok(Setup { mut scene, play: Some(play), .. }) = make(args, assets) {
+                // the day goes on over a new start
+                (scene.day, scene.day_secs) = (self.scene.day.or(scene.day), if args.day.is_some() { 0.0 } else { scene.day_secs });
                 (self.scene, self.play) = (scene, Some(play));
             }
         }

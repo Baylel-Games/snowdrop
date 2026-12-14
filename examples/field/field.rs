@@ -9,7 +9,7 @@ use sprite_stack_engine::assets::Assets;
 use sprite_stack_engine::collide::{Collider, Shape};
 use sprite_stack_engine::effects::{Burst, Effects, Emitter};
 use sprite_stack_engine::level::{Level, Wall};
-use sprite_stack_engine::scene::{vnoise, Meadow, Motion, Object, Rng, Scene, Wind};
+use sprite_stack_engine::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Wind};
 use std::f32::consts::PI;
 
 /// Where the field's cast starts, and the solid shapes no object's own `solid` gives.
@@ -239,6 +239,19 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
     scene.wind = Wind { dir: [1.0, 0.3], strength: 0.55, gust_len: 340.0, gust_speed: 130.0 };
 
     petals(&mut scene, assets);
+    // The day starts at sunset and takes six minutes; every lantern and the shrine's door is a light.
+    (scene.day, scene.day_secs) = (Some(0.74), 360.0);
+    for o in &scene.objects {
+        let def = &assets.defs[o.def];
+        match def.of.as_str() {
+            "lantern" => {
+                let colour = if o.paint == 1 { [1.0, 0.95, 0.72] } else { [1.0, 0.80, 0.50] };
+                scene.lights.push(Light { pos: o.pos, radius: 74.0, colour, strength: 0.95 });
+            }
+            "shrine" => scene.lights.push(Light { pos: [o.pos[0], o.pos[1] + 44.0], radius: 96.0, colour: [1.0, 0.82, 0.55], strength: 0.9 }),
+            _ => {}
+        }
+    }
 
     // the torii's posts (a box round the whole gate would close it), and the edges of the field
     let post = |dx: f32| Collider { pos: [gate[0] + dx, gate[1]], shape: Shape::Circle { r: 5.0 }, z: [0.0, 80.0], tag: usize::MAX };

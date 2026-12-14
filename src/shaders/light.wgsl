@@ -21,6 +21,10 @@ struct Globals {
   wind2: vec4<f32>,
   pushers: array<vec4<f32>, 16>,
   blink: array<vec4<f32>, 128>,
+  grade_mul: vec4<f32>,   // the time of day: every pixel but a lamp's is multiplied by rgb (w: 1 if there is one)
+  grade_add: vec4<f32>,   // and has this added, 0..255 (w: number of lights)
+  lights: array<vec4<f32>, 16>,      // x, y in the world, radius, strength
+  light_col: array<vec4<f32>, 16>,   // colour 0..1
 }
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var colour_tex: texture_2d<f32>;
@@ -166,10 +170,14 @@ fn meadow_at(w: vec2<f32>) -> vec3<f32> {
 
 // The ground under a screen pixel, 0..255: one flat colour, city blocks and streets, or a meadow, drawn from the
 // world position.
+fn world_at(p: vec2<f32>) -> vec2<f32> {
+  let r = vec2<f32>(p.x - g.view.x * 0.5 - g.shake.x, (p.y - g.view.y * 0.5 - g.shake.y) / g.view.z);
+  return floor(g.cam.xy + vec2<f32>(r.x * g.cam.z + r.y * g.cam.w, -r.x * g.cam.w + r.y * g.cam.z));
+}
+
 fn ground_at(p: vec2<f32>) -> vec3<f32> {
   if (g.ground.x < 0.5) { return g.bg.rgb; }
-  let r = vec2<f32>(p.x - g.view.x * 0.5 - g.shake.x, (p.y - g.view.y * 0.5 - g.shake.y) / g.view.z);
-  let w = floor(g.cam.xy + vec2<f32>(r.x * g.cam.z + r.y * g.cam.w, -r.x * g.cam.w + r.y * g.cam.z));
+  let w = world_at(p);
   if (g.ground.x > 1.5) {
     // Past the world's edge nothing is planted: there it is the dark floor of the wood that stands round the field,
     // with a ragged edge. (The field's own camera never looks this far.)
@@ -301,8 +309,34 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   } else if ((me.g & SHADOW) != 0u) {
     out = ground * (1.0 - 120.0 / 255.0);
   }
-  // dusk over the meadow: the low sun warms what it lights and the dark goes toward violet; lamps keep their colour
-  if (g.ground.x > 1.5 && !lamp) { out = out * vec3<f32>(1.08, 0.95, 0.80) + vec3<f32>(8.0, 2.0, 12.0); }
+  // The time of day colours everything but the lamps. Near a light the pixel goes back toward what it was before
+  // that, tinted by the light: by night a lantern stands in a pool of its own daylight, and whoever walks into it
+  // is lit. The light falls on the ground under the pixel, which for an object is as far below it as it is high.
+  if (g.grade_mul.w > 0.5 && !lamp) {
+    let plain = out;
+    out = out * g.grade_mul.rgb + g.grade_add.rgb;
+    let count = i32(g.grade_add.w);
+    if (count > 0) {
+      var at = pos.xy;
+      if (object) { at.y += f32(me.r); }
+      let w = world_at(at);
+      var lit_by = vec3<f32>(0.0);
+      var share = 0.0;
+      for (var i = 0; i < count; i++) {
+        let l = g.lights[i];
+        let d = length(w - l.xy) / l.z;
+        if (d >= 1.0) { continue; }
+        // steps of brightness, not a smooth fade: the picture is pixel art
+        let a = floor((1.0 - d) * (1.0 - d) * l.w * 6.0 + 0.5 + (hash2(vec2<i32>(pos.xy)) - 0.5) * 0.6) / 6.0;
+        lit_by += g.light_col[i].rgb * a;
+        share += a;
+      }
+      if (share > 0.0) {
+        let a = min(share, 1.0);
+        out = mix(out, plain * (lit_by / share) * 1.12, a);
+      }
+    }
+  }
   // hit flash: an object or sprite pixel goes toward white, whatever the lighting and the dusk made of it
   let flash = me.g >> 8u;
   if (object && flash != 0u) { out = mix(out, vec3<f32>(255.0), f32(flash) / 255.0); }
