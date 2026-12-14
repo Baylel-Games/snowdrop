@@ -9,7 +9,7 @@ use sprite_stack_engine::assets::Assets;
 use sprite_stack_engine::collide::{Collider, Shape};
 use sprite_stack_engine::effects::{Burst, Effects, Emitter};
 use sprite_stack_engine::level::{Level, Wall};
-use sprite_stack_engine::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Wind};
+use sprite_stack_engine::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Stream, Wind};
 use std::f32::consts::PI;
 
 /// Where the field's cast starts, and the solid shapes no object's own `solid` gives.
@@ -24,6 +24,8 @@ pub struct Stage {
 }
 
 const WORLD: f32 = 2400.0;
+/// A stream crosses the field between where the player starts and the gate; the path fords it.
+const STREAM: Stream = Stream { y: 1452.0, swing: 34.0, swing_len: 760.0, half: 13.0 };
 /// Px from the world's edge that nobody can go: a belt of trees stands there, so the edge of the walkable field is
 /// a wood and not an invisible line in open grass. The engine keeps the camera (`Setup::keep_in`) from looking past the world's edge.
 const BORDER: f32 = 96.0;
@@ -54,7 +56,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
     let (lantern, torii, shrine, fence, banner) = (find("lantern")?, find("torii")?, find("shrine")?, find("fence")?, find("banner")?);
     let mut rng = Rng(seed.max(1));
     let world = [WORLD, WORLD];
-    let meadow = Meadow { yard: [1200.0, 760.0], yard_r: 160.0, swing: 150.0, swing_len: 1250.0, half: 13.0 };
+    let meadow = Meadow { yard: [1200.0, 760.0], yard_r: 160.0, swing: 150.0, swing_len: 1250.0, half: 13.0, stream: Some(STREAM) };
     let yard = meadow.yard;
     let mut objects: Vec<Object> = Vec::new();
     // `size`: how big it should be next to the object as drawn. It is not stretched: the nearest of the sizes the
@@ -218,7 +220,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
             let (luck, pick, turn, size) = (rng.f(), rng.f(), rng.f(), rng.f());
             let bare = Meadow::bare(at);
             let off = meadow.off_path(at);
-            if off < 5.0 + luck * 5.0 || bare > BARE - 0.025 + luck * 0.03 {
+            if off < 5.0 + luck * 5.0 || bare > BARE - 0.025 + luck * 0.03 || STREAM.off(at) < 3.0 + luck * 4.0 {
                 continue;
             }
             let drift = drift_at(at);
@@ -235,6 +237,16 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
         }
     }
 
+    // nothing stands in the stream (the grass kept out by itself): what the rules above put there is taken away
+    // again, which leaves everything else exactly where it was
+    objects.retain(|o| {
+        let room = match assets.defs[o.def].of.as_str() {
+            "maple" | "pine" => 12.0,
+            "rock" | "pampas" => 5.0,
+            _ => return true,
+        };
+        STREAM.off(o.pos) > room
+    });
     let mut scene = Scene::new(objects, world, None, Effects::new(&assets.sprites));
     scene.wind = Wind { dir: [1.0, 0.3], strength: 0.55, gust_len: 340.0, gust_speed: 130.0 };
 

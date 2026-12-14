@@ -25,6 +25,8 @@ struct Globals {
   grade_add: vec4<f32>,   // and has this added, 0..255 (w: number of lights)
   lights: array<vec4<f32>, 16>,      // x, y in the world, radius, strength
   light_col: array<vec4<f32>, 16>,   // colour 0..1
+  water: vec4<f32>,       // a stream: the y it runs along, its swing, the length of a swing, half its width (0: none)
+  weather: vec4<f32>,     // rain 0..1, fog 0..1
 }
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var colour_tex: texture_2d<f32>;
@@ -146,6 +148,31 @@ fn meadow_at(w: vec2<f32>) -> vec3<f32> {
     d = min(d, abs(w.x - mid) - g.ground.w);
   }
   d += (vnoise(w, 11.0) - 0.5) * 7.0;                                // a ragged edge
+  if (g.water.w > 0.0) {
+    // The stream: it runs east, so its pattern slides that way. Three tones of water from two noises moving at
+    // different speeds, glints that come and go, pale foam along the banks, and where the path fords it shallow
+    // water over pebbles.
+    let dw = abs(w.y - (g.water.x + g.water.y * sin(w.x * 6.2832 / g.water.z))) - g.water.w + (vnoise(w, 9.0) - 0.5) * 5.0;
+    if (dw < 0.0) {
+      let t = g.wind.w;
+      let q = vec2<f32>(w.x - floor(t * 24.0), w.y);
+      let q2 = vec2<f32>(w.x - floor(t * 41.0), w.y);
+      let n = vnoise(vec2<f32>(q.x, q.y * 2.6), 13.0);
+      let n2 = vnoise(vec2<f32>(q2.x, q2.y * 3.4), 6.0);
+      let glint = hash2(vec2<i32>(i32(q2.x) / 3, i32(w.y))) > 0.93 && n2 > 0.55;
+      if (dw > -2.0 && n2 > 0.42) { return vec3<f32>(150.0, 184.0, 182.0); }
+      if (d < 0.0) {
+        if (speck > 0.9) { return vec3<f32>(150.0, 140.0, 112.0); }
+        if (glint) { return vec3<f32>(196.0, 222.0, 214.0); }
+        return select(vec3<f32>(96.0, 132.0, 128.0), vec3<f32>(112.0, 148.0, 140.0), n > 0.5);
+      }
+      if (glint) { return vec3<f32>(186.0, 220.0, 218.0); }
+      if (n > 0.62) { return vec3<f32>(78.0, 128.0, 140.0); }
+      if (n > 0.40) { return vec3<f32>(54.0, 98.0, 116.0); }
+      return vec3<f32>(40.0, 76.0, 96.0);
+    }
+    if (dw < 2.5 && d >= 0.0) { return vec3<f32>(60.0, 58.0, 40.0); }   // a wet bank
+  }
   if (d < 0.0) {
     if (speck > 0.95) { return vec3<f32>(178.0, 150.0, 110.0); }     // pebbles
     if (speck < 0.08) { return vec3<f32>(126.0, 98.0, 68.0); }
@@ -335,6 +362,38 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
         let a = min(share, 1.0);
         out = mix(out, plain * (lit_by / share) * 1.12, a);
       }
+    }
+  }
+  // Fog: drifts of it roll downwind over everything, thicker in places, in a few steps of thickness.
+  if (g.weather.y > 0.0) {
+    let t = g.wind.w;
+    let w = world_at(pos.xy) - g.wind.xy * (t * 16.0);
+    let n = vnoise(w, 110.0) * 0.6 + vnoise(w + vec2<f32>(t * 9.0, 0.0), 41.0) * 0.4;
+    var a = g.weather.y * (0.2 + 1.1 * n);
+    a = floor(clamp(a, 0.0, 0.85) * 7.0 + hash2(vec2<i32>(pos.xy)) * 0.9) / 7.0;
+    var veil = vec3<f32>(172.0, 180.0, 188.0);
+    if (g.grade_mul.w > 0.5) { veil = veil * g.grade_mul.rgb + g.grade_add.rgb; }
+    out = mix(out, veil, select(a, a * 0.45, lamp));
+  }
+  // Rain: the picture goes a little darker and bluer, short slanted streaks fall across it, and drops splash on
+  // the ground. The streaks are fixed to the world, not the screen, so they do not slide when the camera moves.
+  if (g.weather.x > 0.0) {
+    let rain = g.weather.x;
+    let t = g.wind.w;
+    out = out * mix(vec3<f32>(1.0), vec3<f32>(0.82, 0.87, 0.95), rain);
+    let c = g.cam.xy;
+    let s = pos.xy + floor(vec2<f32>(c.x * g.cam.z - c.y * g.cam.w, (c.x * g.cam.w + c.y * g.cam.z) * g.view.z));
+    let column = i32(floor(s.x + s.y * 0.3));
+    let h = hash2(vec2<i32>(column, 11));
+    let fall = (s.y - t * (250.0 + 150.0 * h)) / 96.0 + h * 7.0;
+    let which = i32(floor(fall));
+    if (fract(fall) < (6.0 + 6.0 * h) / 96.0 && hash2(vec2<i32>(column, which)) < 0.05 + 0.22 * rain) {
+      out = mix(out, vec3<f32>(196.0, 212.0, 232.0), 0.42);
+    } else if (!object) {
+      let w = world_at(pos.xy);
+      let beat = i32(floor(t * 9.0));
+      let cell = vec2<i32>(floor(w / 3.0));
+      if (hash2(cell + vec2<i32>(beat * 131, beat * 57)) > 1.0 - 0.012 * rain) { out = mix(out, vec3<f32>(190.0, 206.0, 226.0), 0.5); }
     }
   }
   // hit flash: an object or sprite pixel goes toward white, whatever the lighting and the dusk made of it

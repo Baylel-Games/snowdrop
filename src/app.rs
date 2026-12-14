@@ -48,6 +48,7 @@ pub const OPTIONS: &str = "\
                     down, 25 the lowest). In a window T and G change it
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
+  --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
   --no-shake        --bench: keep the camera steady when a hit lands
@@ -65,7 +66,7 @@ pub const OPTIONS: &str = "\
   --no-light        skip lighting and halos
   --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
 
-Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, L lighting, O outline, Esc quit.
+Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, B weather, L lighting, O outline, Esc quit.
 Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger is the first
 action, B or a bumper the second, Start starts again.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
@@ -91,6 +92,8 @@ pub struct Args {
     pub turn: f32,
     pub tilt: Option<f32>,
     pub day: Option<f32>,
+    pub rain: Option<f32>,
+    pub fog: Option<f32>,
     pub frames: Option<usize>,
     pub size: (u32, u32),
     pub scale: Option<f32>,
@@ -123,6 +126,8 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
         turn: 0.0,
         tilt: None,
         day: None,
+        rain: None,
+        fog: None,
         frames: None,
         size: (960, 540),
         scale: None,
@@ -153,6 +158,8 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
             "--turn" => a.turn = value("--turn")?.parse().map_err(|_| "--turn needs a number of degrees")?,
             "--tilt" => a.tilt = Some(value("--tilt")?.parse::<f32>().map_err(|_| "--tilt needs a number of degrees")?.clamp(MIN_TILT, 90.0)),
             "--day" => a.day = Some(value("--day")?.parse::<f32>().map_err(|_| "--day needs a number from 0 to 1")?.rem_euclid(1.0)),
+            "--rain" => a.rain = Some(value("--rain")?.parse::<f32>().map_err(|_| "--rain needs a number from 0 to 1")?.clamp(0.0, 1.0)),
+            "--fog" => a.fog = Some(value("--fog")?.parse::<f32>().map_err(|_| "--fog needs a number from 0 to 1")?.clamp(0.0, 1.0)),
             "--scene" => a.scene = Some(value("--scene")?),
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
@@ -308,6 +315,8 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         grade_add: [add[0], add[1], add[2], count as f32],
         lights,
         light_col,
+        water: scene.meadow.as_ref().and_then(|m| m.stream).map_or([0.0; 4], |s| [s.y, s.swing, s.swing_len.max(1.0), s.half]),
+        weather: [scene.weather.rain.clamp(0.0, 1.0), scene.weather.fog.clamp(0.0, 1.0), 0.0, 0.0],
         view: [cam.view[0], cam.view[1], cam.squash, 0.0],
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
         shake: [cam.shake[0].round(), cam.shake[1].round(), 0.0, 0.0],
@@ -347,6 +356,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     if let Some(day) = args.day {
         (scene.day, scene.day_secs) = (Some(day), 0.0);
     }
+    scene.weather.rain = args.rain.unwrap_or(scene.weather.rain);
+    scene.weather.fog = args.fog.unwrap_or(scene.weather.fog);
     let mut renderer = headless(assets, args.size)?;
     if args.fit {
         let want = (scene.world[0].ceil() as u32 + 64, (scene.world[1] * SQUASH).ceil() as u32 + 320);
@@ -582,6 +593,8 @@ impl App<'_> {
         if let Some(day) = self.args.day {
             (scene.day, scene.day_secs) = (Some(day), 0.0);
         }
+        scene.weather.rain = self.args.rain.unwrap_or(scene.weather.rain);
+        scene.weather.fog = self.args.fog.unwrap_or(scene.weather.fog);
         let now = Instant::now();
         Ok(Demo {
             window,
@@ -646,6 +659,7 @@ impl Demo {
             if let Ok(Setup { mut scene, play: Some(play), .. }) = make(args, assets) {
                 // the day goes on over a new start
                 (scene.day, scene.day_secs) = (self.scene.day.or(scene.day), if args.day.is_some() { 0.0 } else { scene.day_secs });
+                scene.weather = self.scene.weather;
                 (self.scene, self.play) = (scene, Some(play));
             }
         }
@@ -758,6 +772,15 @@ impl ApplicationHandler for App<'_> {
                     KeyCode::KeyR => demo.pressed[2] = true,
                     KeyCode::Space | KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.play.is_some() => demo.pressed[1] = true,
                     KeyCode::Space => demo.auto = !demo.auto,
+                    KeyCode::KeyB => {
+                        let w = &mut demo.scene.weather;
+                        (w.rain, w.fog) = match (w.rain > 0.0, w.fog > 0.0) {
+                            (false, false) => (0.7, 0.0),
+                            (true, false) => (0.0, 0.6),
+                            (false, true) => (0.7, 0.6),
+                            (true, true) => (0.0, 0.0),
+                        };
+                    }
                     KeyCode::KeyL => demo.lit = !demo.lit,
                     KeyCode::KeyO => demo.outline = !demo.outline,
                     KeyCode::Digit1 => demo.scale = 1.0,

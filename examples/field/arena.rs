@@ -89,7 +89,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Arena), String> {
     scene.focus = arena.player;
     // the field's painted ground and dusk, with the yard and the path far out of sight: grass is looked at
     // against the ground it will stand on in the field, not against black
-    scene.meadow = Some(Meadow { yard: [-9000.0, -9000.0], yard_r: 1.0, swing: 0.0, swing_len: 1.0, half: 1.0 });
+    scene.meadow = Some(Meadow { yard: [-9000.0, -9000.0], yard_r: 1.0, swing: 0.0, swing_len: 1.0, half: 1.0, stream: None });
     scene.update(0.0);
     Ok((scene, arena))
 }

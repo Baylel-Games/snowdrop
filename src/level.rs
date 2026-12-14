@@ -18,7 +18,7 @@
 use crate::assets::Assets;
 use crate::collide::{Collider, Shape};
 use crate::effects::Effects;
-use crate::scene::{Light, Meadow, Motion, Object, Scene, Wind};
+use crate::scene::{Light, Meadow, Motion, Object, Scene, Weather, Wind};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -80,6 +80,8 @@ pub struct Level {
     pub day_secs: f32,
     #[serde(default)]
     pub lights: Vec<Light>,
+    #[serde(default)]
+    pub weather: Weather,
     /// The ids of the objects used; `objects` name them by their place in this list.
     pub ids: Vec<String>,
     pub objects: Vec<Vec<f32>>,
@@ -121,6 +123,7 @@ impl Level {
             day: scene.day,
             day_secs: scene.day_secs,
             lights: scene.lights.clone(),
+            weather: scene.weather,
             ids,
             objects,
             marks: BTreeMap::new(),
@@ -191,6 +194,7 @@ impl Level {
         scene.focus = self.focus;
         (scene.day, scene.day_secs) = (self.day, self.day_secs);
         scene.lights = self.lights.clone();
+        scene.weather = self.weather;
         scene.update(0.0);
         Ok(scene)
     }

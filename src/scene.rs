@@ -223,6 +223,35 @@ pub struct Meadow {
     pub swing: f32,
     pub swing_len: f32,
     pub half: f32,
+    /// A stream that crosses the meadow from west to east; the path fords it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<Stream>,
+}
+
+/// Running water, drawn by the ground shader (`meadow_at`). It runs along `y`, swinging `swing` px either side
+/// over every `swing_len` px, and is `half` px wide either side of its middle.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Stream {
+    pub y: f32,
+    pub swing: f32,
+    pub swing_len: f32,
+    pub half: f32,
+}
+
+impl Stream {
+    /// Px from the water's edge: negative in the water.
+    pub fn off(&self, p: [f32; 2]) -> f32 {
+        (p[1] - (self.y + self.swing * (p[0] * 2.0 * PI / self.swing_len).sin())).abs() - self.half
+    }
+}
+
+/// Rain and fog, each 0 (none) to 1. The light pass draws them over the picture.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Weather {
+    #[serde(default)]
+    pub rain: f32,
+    #[serde(default)]
+    pub fog: f32,
 }
 
 /// A number 0..1 for a whole-number place: the same integer arithmetic as `hash2` in light.wgsl.
@@ -283,6 +312,7 @@ pub struct Scene {
     pub day_secs: f32,
     /// Lights standing in the world. Only the `render::MAX_LIGHTS` nearest the camera shine.
     pub lights: Vec<Light>,
+    pub weather: Weather,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
     /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
@@ -420,6 +450,7 @@ impl Scene {
             day: None,
             day_secs: 0.0,
             lights: Vec::new(),
+            weather: Weather::default(),
             wind: Wind::default(),
             pushers: Vec::new(),
             pusher_object: None,

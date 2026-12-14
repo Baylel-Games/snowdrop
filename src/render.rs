@@ -113,6 +113,11 @@ pub struct Globals {
     pub lights: [[f32; 4]; MAX_LIGHTS],
     /// Their colours, 0..1.
     pub light_col: [[f32; 4]; MAX_LIGHTS],
+    /// A stream across the meadow: the y it runs along, how far it swings either side, the px one swing takes, and
+    /// half its width (0: no stream).
+    pub water: [f32; 4],
+    /// Rain 0..1, fog 0..1, unused.
+    pub weather: [f32; 4],
 }
 
 /// The passes `Renderer::pass_times` reports, in order.
