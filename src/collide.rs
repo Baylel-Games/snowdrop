@@ -221,7 +221,7 @@ impl World {
             let def = &assets.defs[o.def];
             let Some(solid) = o.solid.or(def.solid) else { continue };
             if matches!(o.motion, Motion::Still) {
-                colliders.push(Collider::new(solid, o.pos, o.turn, 1.0, [o.alt, o.alt + def.top as f32 * spacing], n));
+                colliders.push(Collider::new(solid, o.pos, o.turn, o.scale, [o.alt, o.alt + def.top as f32 * spacing * o.scale], n));
             }
         }
         World::new(colliders)

@@ -5,7 +5,7 @@
 
 use crate::assets::{Assets, ObjectDef, Sheet, Solid};
 use crate::effects::{Burst, Effects, Emitter};
-use crate::render::{flash_flags, Instance, SpriteInstance, DEPTH_RANGE, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
+use crate::render::{flash_flags, Instance, SpriteInstance, DEPTH_RANGE, FLAG_SCALED, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
 use std::f32::consts::PI;
 
 pub struct Camera {
@@ -84,6 +84,9 @@ pub struct Object {
     pub flash: f32,
     /// What cannot be walked through, instead of what its `ObjectDef` gives (`None` leaves it to the def).
     pub solid: Option<Solid>,
+    /// Times its drawn size: 1 as painted. Anything else is drawn with every slice pixel that many screen px wide
+    /// and the stack that many times as tall (slices are repeated to fill the gaps), and its solid part grows too.
+    pub scale: f32,
 }
 
 /// A flat sprite: a character (or anything else drawn as one upright picture) standing at a point on the ground.
@@ -149,10 +152,69 @@ pub struct Streets {
     pub block: [f32; 2],
 }
 
+/// The meadow the ground shader draws for the field scene (`meadow_at` in light.wgsl): a grass floor with bare
+/// patches, a round yard of trodden earth and a path that runs south from it, swinging from side to side. The
+/// functions here give the same shapes as the shader, so things can be planted to match the painted ground.
+pub struct Meadow {
+    /// Middle of the yard; the path leaves it southward (+y).
+    pub yard: [f32; 2],
+    pub yard_r: f32,
+    /// Px the path swings either side of the yard's x, the px one whole swing takes, and half the path's width.
+    pub swing: f32,
+    pub swing_len: f32,
+    pub half: f32,
+}
+
+/// A number 0..1 for a whole-number place: the same integer arithmetic as `hash2` in light.wgsl.
+pub fn hash2(x: i32, y: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    (h & 0xFFFF) as f32 / 65535.0
+}
+
+/// Smooth noise 0..1 that changes over about `cell` px: `vnoise` in light.wgsl.
+pub fn vnoise(p: [f32; 2], cell: f32) -> f32 {
+    let q = [p[0] / cell, p[1] / cell];
+    let i = [q[0].floor(), q[1].floor()];
+    let u = [0, 1].map(|k| {
+        let f = q[k] - i[k];
+        f * f * (3.0 - 2.0 * f)
+    });
+    let (x, y) = (i[0] as i32, i[1] as i32);
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    mix(mix(hash2(x, y), hash2(x + 1, y), u[0]), mix(hash2(x, y + 1), hash2(x + 1, y + 1), u[0]), u[1])
+}
+
+impl Meadow {
+    /// Where the middle of the path is at this y (south of the yard).
+    pub fn path_x(&self, y: f32) -> f32 {
+        let south = y - self.yard[1];
+        self.yard[0] + self.swing * (south * 6.2832 / self.swing_len).sin() * ((south - 340.0) / 300.0).clamp(0.0, 1.0)
+    }
+
+    /// Px from the edge of the path or the yard: negative on them. (The painted edge is ragged by a few px.)
+    pub fn off_path(&self, p: [f32; 2]) -> f32 {
+        let yard = ((p[0] - self.yard[0]).powi(2) + (p[1] - self.yard[1]).powi(2)).sqrt() - self.yard_r;
+        if p[1] > self.yard[1] { yard.min((p[0] - self.path_x(p[1])).abs() - self.half) } else { yard }
+    }
+
+    /// How bare the ground is at a place, 0..1: the shader paints earth instead of grass above 0.63.
+    pub fn bare(p: [f32; 2]) -> f32 {
+        let p = [p[0].floor(), p[1].floor()];
+        vnoise(p, 190.0) * 0.65 + vnoise([p[0] + 311.0, p[1] + 97.0], 53.0) * 0.35
+    }
+}
+
 pub struct Scene {
     pub objects: Vec<Object>,
     pub world: [f32; 2],
     pub streets: Option<Streets>,
+    /// The field scene's ground; `None` everywhere else.
+    pub meadow: Option<Meadow>,
     pub time: f32,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
@@ -188,7 +250,7 @@ struct Show {
 }
 const ROUND: f32 = 0.5;
 
-struct Rng(u64);
+pub(crate) struct Rng(pub u64);
 impl Rng {
     fn next(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
@@ -196,10 +258,10 @@ impl Rng {
         self.0 ^= self.0 << 17;
         (self.0 >> 32) as u32
     }
-    fn f(&mut self) -> f32 {
+    pub(crate) fn f(&mut self) -> f32 {
         (self.next() >> 8) as f32 / (1u32 << 24) as f32
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         self.next() as usize % n
     }
 }
@@ -212,15 +274,16 @@ pub fn facing(dir: [f32; 2]) -> f32 {
 impl Scene {
     /// One object standing where the skill's viewer puts it, for comparing pictures.
     pub fn single(def: usize, pos: [f32; 2], turn: f32, time: f32) -> Scene {
-        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None }];
+        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: Some(0.0), flash: 0.0, solid: None, scale: 1.0 }];
         Scene { time, ..Scene::new(objects, [0.0, 0.0], None, Effects::default()) }
     }
 
-    fn new(objects: Vec<Object>, world: [f32; 2], streets: Option<Streets>, effects: Effects) -> Scene {
+    pub(crate) fn new(objects: Vec<Object>, world: [f32; 2], streets: Option<Streets>, effects: Effects) -> Scene {
         Scene {
             objects,
             world,
             streets,
+            meadow: None,
             time: 0.0,
             wind: Wind::default(),
             pushers: Vec::new(),
@@ -260,6 +323,7 @@ impl Scene {
                     sway: Some(1.0),
                     flash: 0.0,
                     solid: None,
+                    scale: 1.0,
                 });
             }
         }
@@ -275,6 +339,7 @@ impl Scene {
             sway: Some(0.0),
             flash: 0.0,
             solid: None,
+            scale: 1.0,
         });
         let mut scene = Scene { pusher_object, ..Scene::new(objects, world, None, Effects::new(&assets.sprites)) };
         scene.update(0.0);
@@ -310,6 +375,7 @@ impl Scene {
                             sway: None,
                             flash: 0.0,
                             solid: None,
+                            scale: 1.0,
                         });
                     }
                 }
@@ -328,6 +394,7 @@ impl Scene {
                             sway: None,
                             flash: 0.0,
                             solid: None,
+                            scale: 1.0,
                         });
                     }
                 }
@@ -343,6 +410,7 @@ impl Scene {
                         sway: None,
                         flash: 0.0,
                         solid: None,
+                        scale: 1.0,
                     });
                 }
                 for i in 0..2 {
@@ -357,6 +425,7 @@ impl Scene {
                         sway: None,
                         flash: 0.0,
                         solid: None,
+                        scale: 1.0,
                     });
                 }
             }
@@ -375,6 +444,7 @@ impl Scene {
                 sway: None,
                 flash: 0.0,
                 solid: None,
+                scale: 1.0,
             }
         };
         let ground = objects.len();
@@ -423,8 +493,8 @@ impl Scene {
             let sy = (rel[0] * cs + rel[1] * cc) * cam.squash + cam.view[1] * 0.5 + cam.shake[1];
             // a swaying object can lean as far sideways as it is tall
             let sway = o.sway.unwrap_or(def.sway);
-            let r = def.radius + 4.0 + if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 };
-            let tall = def.top as f32 * opts.spacing + o.alt + 8.0;
+            let r = (def.radius + 4.0 + if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 }) * o.scale.max(1.0);
+            let tall = def.top as f32 * opts.spacing * o.scale.max(1.0) + o.alt + 8.0;
             let low = 3.0 + o.alt * SHADOW_SLOPE;
             if sx + r + low < 0.0 || sx - r > cam.view[0] || sy + r + low < 0.0 || sy - r - tall > cam.view[1] {
                 continue;
@@ -466,12 +536,19 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
     let alt = round(o.alt);
     let raise = alt + if def.bob.is_some() { round(def.curve(&def.bob, t)) } else { 0.0 };
     let alt_slices = round(alt / opts.spacing.max(0.25)) as i32;
-    let flags = (paint.blink_base as i16 & 63) | ((def.light_scale as i16) << 6) | flash_flags(o.flash);
+    // A scaled object: its turn carries the scale (see FLAG_SCALED), its lighting looks that much further round each
+    // pixel, and it is emitted one layer for every px of height, each showing the slice that is at that height.
+    let scale = if o.scale > 0.0 { o.scale } else { 1.0 };
+    let scaled = scale != 1.0;
+    let light_scale = if scaled { ((def.light_scale as f32 * scale).round() as i16).clamp(1, 3) } else { def.light_scale as i16 };
+    let flags = (paint.blink_base as i16 & 63) | (light_scale << 6) | flash_flags(o.flash) | if scaled { FLAG_SCALED } else { 0 };
+    let (c, s) = (c * scale, s * scale);
     // Bend: the px a slice moves sideways at a full lean. It grows with the square of the slice's height, so the
     // base stays planted and the top reaches as far as the object is tall. Zero for objects that do not sway.
     let sway = o.sway.unwrap_or(def.sway).clamp(0.0, 1.0);
-    let span = ((def.top as f32 - 1.0) * opts.spacing).max(1.0);
-    let bend = |z: i32| if sway > 0.0 { sway * (z as f32 * opts.spacing).powi(2) / span } else { 0.0 };
+    let span = ((def.top as f32 - 1.0) * opts.spacing * scale).max(1.0);
+    // `up` is how far above the ground the slice is drawn, in px
+    let bend = |up: f32| if sway > 0.0 { sway * up * up / span } else { 0.0 };
 
     let mut live: [Option<Live>; 8] = Default::default();
     let mut top = def.count as i32;
@@ -482,24 +559,27 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
         live[n] = Some(Live {
             sheet: frame(&paint.parts[n], t, p.fps),
             at: [p.at[0] + def.curve(&p.move_x, t) + 0.5 - hw, p.at[1] + def.curve(&p.move_y, t) + 0.5 - hh],
-            rot: [pt.cos() as f32, pt.sin() as f32],
+            rot: [pt.cos() as f32 / scale, pt.sin() as f32 / scale],
             z,
             count: p.count as i32,
         });
     }
 
-    let mut slice = |z: i32| {
-        let lift = round(z as f32 * opts.spacing) + raise;
+    let (bc, bs) = (c / (scale * scale), s / (scale * scale));
+    let mut slice = |layer: i32| {
+        // unscaled, a layer is a slice; scaled, a layer is one px of height
+        let (z, up) = if scaled { ((layer as f32 / (opts.spacing * scale)) as i32, layer as f32) } else { (layer, layer as f32 * opts.spacing) };
+        let lift = round(up) + raise;
         let depth = (lift + 1.0 + z as f32 / 256.0) / DEPTH_RANGE;
-        let height = (z + 1 + alt_slices) as i16;
+        let height = if scaled { (layer + 1) as i16 + alt as i16 } else { (z + 1 + alt_slices) as i16 };
         if z < def.count as i32 {
             let sl = body.slices[z as usize];
             if sl.w > 0 {
                 out.push(Instance {
                     anchor: o.pos,
                     part: [0.0, 0.0],
-                    rot: [c, s, c, s],
-                    ltd: [lift, t, depth, bend(z)],
+                    rot: [c, s, bc, bs],
+                    ltd: [lift, t, depth, bend(up)],
                     rect: [sl.x, sl.y, sl.w, sl.h],
                     misc: [sl.ox, sl.oy, height, flags],
                 });
@@ -517,17 +597,18 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
                     anchor: o.pos,
                     part: q.at,
                     rot: [c, s, q.rot[0], q.rot[1]],
-                    ltd: [lift, t, depth + (n + 1) as f32 / (2048.0 * DEPTH_RANGE), bend(z)],
+                    ltd: [lift, t, depth + (n + 1) as f32 / (2048.0 * DEPTH_RANGE), bend(up)],
                     rect: [sl.x, sl.y, sl.w, sl.h],
                     misc: [sl.ox, sl.oy, height, flags],
                 });
             }
         }
     };
+    let layers = if scaled { (top as f32 * opts.spacing * scale).ceil() as i32 } else { top };
     if opts.top_first {
-        (0..top).rev().for_each(&mut slice);
+        (0..layers).rev().for_each(&mut slice);
     } else {
-        (0..top).for_each(&mut slice);
+        (0..layers).for_each(&mut slice);
     }
 
     // ground shadow: the footprint slice, drawn flat and below everything
@@ -536,8 +617,8 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
         out.push(Instance {
             anchor: o.pos,
             part: [0.0, 0.0],
-            rot: [c, s, c, s],
-            ltd: [3.0 + round(o.alt * SHADOW_SLOPE), t, 0.5 / DEPTH_RANGE, if sway > 0.0 { sway * span * SHADOW_SWAY } else { 0.0 }],
+            rot: [c, s, bc, bs],
+            ltd: [round(3.0 * scale) + round(o.alt * SHADOW_SLOPE), t, 0.5 / DEPTH_RANGE, if sway > 0.0 { sway * span * SHADOW_SWAY } else { 0.0 }],
             rect: [sl.x, sl.y, sl.w, sl.h],
             misc: [sl.ox, sl.oy, 0, flags | FLAG_SHADOW],
         });
@@ -833,6 +914,7 @@ impl Scene {
                 sway: None,
                 flash: 0.0,
                 solid: if solid && d.solid.is_none() { Some(d.footprint()) } else { None },
+                scale: 1.0,
             });
             true
         };

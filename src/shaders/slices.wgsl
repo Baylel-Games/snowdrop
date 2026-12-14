@@ -38,7 +38,7 @@ struct Instance {
   @location(3) ltd: vec4<f32>,      // lift in px, the object's animation time, depth, bend in px at a full lean
   @location(4) rect: vec4<u32>,     // x, y in the atlas and width, height of the trimmed slice
   @location(5) misc: vec4<i32>,     // trimmed rectangle's corner relative to the pivot, height, flags
-                                    // (blink base | light scale << 6 | shadow 256 | flash 0..63 << 9)
+                                    // (blink base | light scale << 6 | shadow 256 | flash 0..63 << 9 | scaled 32768)
 }
 
 struct Varying {
@@ -49,9 +49,10 @@ struct Varying {
   @location(3) @interpolate(flat) time: f32,
 }
 
-// How far an object standing at `at` leans, as a vector in the world: 0 upright, length 1 right over.
+// How far an object standing at `at` leans, as a vector in the world: 0 upright, length 1 right over; and in z how
+// hard the pushers alone press on it, 0..1: what is trodden on is flattened as well as leant.
 // Every slice of the object asks with the same place, so the whole stack leans one way.
-fn lean(at: vec2<f32>) -> vec2<f32> {
+fn lean(at: vec2<f32>) -> vec3<f32> {
   let dir = g.wind.xy;
   let t = g.wind.w;
   let along = dot(at, dir);
@@ -63,6 +64,7 @@ fn lean(at: vec2<f32>) -> vec2<f32> {
   // flutter: a quick small shake, out of step from one object to the next
   let flutter = 0.1 * sin(t * 5.3 + dot(at, vec2<f32>(0.37, 0.61)));
   var l = dir * g.wind.z * (gust + flutter);
+  var press = 0.0;
   let count = min(i32(g.wind2.z), 16);
   for (var i = 0; i < count; i++) {
     let p = g.pushers[i];
@@ -71,11 +73,12 @@ fn lean(at: vec2<f32>) -> vec2<f32> {
     if (dist < p.z) {
       let near = 1.0 - dist / p.z;
       l += d / max(dist, 0.001) * (near * near * p.w);
+      press += near * near * p.w;
     }
   }
   let len = length(l);
   if (len > 1.0) { l /= len; }
-  return l;
+  return vec3<f32>(l, min(press, 1.0));
 }
 
 @vertex
@@ -87,11 +90,17 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   let anchor = floor(vec2<f32>(turned.x + g.view.x * 0.5, turned.y * squash + g.view.y * 0.5) + 0.5) + g.shake.xy;
   var c = anchor + vec2<f32>(in.part.x * in.rot.x - in.part.y * in.rot.y, (in.part.x * in.rot.y + in.part.y * in.rot.x) * squash);
   if ((in.misc.w & 256) != 0) { c += vec2<f32>(in.ltd.x); } else { c.y -= in.ltd.x; }
+  // A scaled object's turns carry its scale: rot.xy is times the scale (it places the parts), rot.zw divided by it
+  // (the fragment shader un-turns with it and so lands on slice pixels). The quad needs rot.zw times the scale.
+  var quad = in.rot.zw;
+  if ((in.misc.w & 32768) != 0) { quad = quad / dot(quad, quad); }
   if (in.ltd.w != 0.0) {
     // the lean as it looks on screen, then a whole number of pixels of it
     let l = lean(in.anchor);
     let on_screen = vec2<f32>(l.x * g.cam.z - l.y * g.cam.w, (l.x * g.cam.w + l.y * g.cam.z) * squash);
     c += floor(on_screen * in.ltd.w + 0.5);
+    // pressed down: the slice sinks by up to half of what it can bend (a shadow, which lies flat already, does not)
+    if ((in.misc.w & 256) == 0) { c.y += floor(l.z * in.ltd.w * 0.5 + 0.5); }
   }
 
   // the quad is the trimmed rectangle plus one texel all round; the fragment shader cuts the exact shape
@@ -99,7 +108,7 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   let hi = vec2<f32>(in.misc.xy) + vec2<f32>(in.rect.zw) + 1.0;
   let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));
   let r = mix(lo, hi, corner);
-  let s = c + vec2<f32>(r.x * in.rot.z - r.y * in.rot.w, (r.x * in.rot.w + r.y * in.rot.z) * squash);
+  let s = c + vec2<f32>(r.x * quad.x - r.y * quad.y, (r.x * quad.y + r.y * quad.x) * squash);
 
   var out: Varying;
   out.pos = vec4<f32>(s.x / g.view.x * 2.0 - 1.0, 1.0 - s.y / g.view.y * 2.0, in.ltd.z, 1.0);

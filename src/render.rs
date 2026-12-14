@@ -21,6 +21,9 @@ const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 /// Lifts are divided by this to make a depth, so nothing may be raised further than this many px.
 pub const DEPTH_RANGE: f32 = 1024.0;
 pub const FLAG_SHADOW: i16 = 256;
+/// `Instance::misc[3]`: the object is drawn at a scale other than 1. Its `rot` then carries the scale: the first
+/// pair is cos, sin times the scale, the second pair cos, sin divided by it.
+pub const FLAG_SCALED: i16 = i16::MIN;
 /// Room in `Globals` for things that push swaying objects aside.
 pub const MAX_PUSHERS: usize = 16;
 /// `Instance::misc[3]` bits for a flash of 0..1: 63 steps toward white, above the shadow bit.
@@ -84,9 +87,10 @@ pub struct Globals {
     pub shake: [f32; 4],
     /// Light direction x, y on screen, outline on, lighting on.
     pub light: [f32; 4],
-    /// 0 flat colour / 1 city streets, street pitch x, y, unused.
+    /// 0 flat colour / 1 city streets / 2 meadow. Streets: street pitch x, y, unused. Meadow: how far the path
+    /// swings either side, the length of one swing, half the path's width, all in px.
     pub ground: [f32; 4],
-    /// Block width, height, unused.
+    /// Streets: block width, height, unused. Meadow: the yard's middle x, y and radius (the path runs south from it).
     pub ground2: [f32; 4],
     /// Flat ground colour, 0..255.
     pub bg: [f32; 4],

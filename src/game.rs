@@ -24,7 +24,7 @@ const DASH_WAIT: f32 = 0.45;
 const HURT_SECS: f32 = 0.28;
 /// Ticks the game clock stands still after a hit, and after a hit that kills.
 pub const HIT_STOP: u32 = 8;
-const KILL_STOP: u32 = 14;
+const KILL_STOP: u32 = 16;
 /// Seconds a press of slash or dash is remembered, so one made a moment early still counts.
 const BUFFER: f32 = 0.15;
 /// Px above the ground where swords meet bodies: where the slash arc and the sparks are drawn.
@@ -32,9 +32,12 @@ const CHEST: f32 = 14.0;
 /// How fast knockback dies away: speed falls to 1/e in `1 / FRICTION` seconds.
 const FRICTION: f32 = 8.0;
 /// Seconds before the cut that the slash arc is thrown: the arc's picture takes that long to sweep to the front.
-const ARC_LEAD: f32 = 0.06;
-const PUSH_RADIUS: f32 = 22.0;
-const PUSH_STRENGTH: f32 = 0.9;
+const ARC_LEAD: f32 = 0.09;
+/// Seconds the slash arc's picture takes to play: it is at its widest, in front of the swinger, at the cut.
+const ARC_SECS: f32 = 0.24;
+const PUSH_RADIUS: f32 = 30.0;
+/// Over 1: the grass right beside a fighter lies flat, and the push is still felt further out.
+const PUSH_STRENGTH: f32 = 1.5;
 
 type V = [f32; 2];
 
@@ -259,6 +262,21 @@ impl Game {
         game.actors[dummy].facing = [-1.0, 0.0];
         game.sync(scene);
         Ok((game, dummy))
+    }
+
+    /// The field's cast: the player on the path and bandits that come for anyone who gets near.
+    pub fn field(assets: &Assets, scene: &mut Scene, stage: crate::field::Stage) -> Result<(Game, Auto), String> {
+        let mut colliders = World::from_scene(assets, scene, 1.0).colliders;
+        colliders.extend(stage.extra);
+        let mut game = Game::new(assets, World::new(colliders));
+        game.player = game.spawn(assets, scene, &SWORDSMAN, stage.player, 0, None)?;
+        game.actors[game.player].facing = [0.0, -1.0];
+        for (n, at) in stage.bandits.iter().enumerate() {
+            let i = game.spawn(assets, scene, &BANDIT, *at, 1, Some(Brain::new(150.0, 0.9 + n as f32 * 0.15)))?;
+            game.actors[i].facing = unit(sub(stage.player, *at), [0.0, 1.0]);
+        }
+        game.sync(scene);
+        Ok((game, Auto::new(stage.route)))
     }
 
     /// Adds a fighter and its sprite. If `pos` is inside something solid it starts at the nearest clear place.
@@ -486,7 +504,7 @@ impl Game {
         // `slash_rise` px above them: the lift and a step sideways put the arc's middle back at chest height.
         let spin = facing(world_to_screen(face, cam_angle));
         let aside = screen_to_world([-self.slash_rise * spin.sin(), 0.0], cam_angle);
-        let shape = Burst { angle: spin, ..scene.effects.preset(kind) };
+        let shape = Burst { angle: spin, life: [ARC_SECS, ARC_SECS], ..scene.effects.preset(kind) };
         scene.effects.burst_with(kind, add(pos, aside), CHEST - self.slash_rise * spin.cos(), 1, &shape);
     }
 
@@ -536,7 +554,7 @@ impl Game {
         v.state_time = 0.0;
         let at = v.pos;
         self.stop = self.stop.max(if died { KILL_STOP } else { HIT_STOP });
-        scene.shake.kick(if died { 5.0 } else { 3.0 });
+        scene.shake.kick(if died { 4.0 } else { 2.0 });
         let fx = &mut scene.effects;
         if let Some(spark) = self.kinds[1] {
             let shape = Burst { dir: away, cone: 0.8, ..fx.preset(spark) };
@@ -601,6 +619,76 @@ fn think(a: &mut Actor, prey: Option<V>, dt: f32) -> (V, bool, bool) {
         return (toward, true, false);
     }
     still
+}
+
+// -------------------------------------------------------------------------------------------------------------------
+// A stand-in player, for running a scene with nobody at the keys.
+
+/// Plays the player off-screen: walks a route, dashes now and then on the long legs, and fights whoever comes
+/// near. It checks nothing; it is there so `--bench` has a game to time and pictures to save. Call `frame` in place
+/// of `Game::update`.
+pub struct Auto {
+    route: Vec<V>,
+    next: usize,
+    pub frames: usize,
+    /// Frames worth looking at: (frame, what happens there).
+    pub marks: Vec<(usize, String)>,
+    /// Frames since the route ran out.
+    after: usize,
+}
+
+impl Auto {
+    pub fn new(route: Vec<V>) -> Auto {
+        Auto { route, next: 0, frames: 0, marks: Vec::new(), after: 0 }
+    }
+
+    /// The route is walked and a few seconds have gone by since.
+    pub fn done(&self) -> bool {
+        self.after > 240
+    }
+
+    pub fn frame(&mut self, game: &mut Game, scene: &mut Scene, cam_angle: f32, dt: f32) {
+        let me = game.player;
+        let p = &game.actors[me];
+        let (pos, team) = (p.pos, p.team);
+        let go = |to: V| world_to_screen(unit(sub(to, pos), [0.0, 0.0]), cam_angle);
+        let mut input = Input::default();
+        let foe = game.actors.iter().filter(|a| a.alive() && a.team != team).map(|a| (len(sub(a.pos, pos)), a.pos)).min_by(|a, b| a.0.total_cmp(&b.0));
+        if !p.alive() {
+        } else if let Some((far, at)) = foe.filter(|f| f.0 < 80.0) {
+            // close with them and keep swinging
+            input.mv = go(at);
+            input.slash = far < 24.0 && self.frames % 5 == 0;
+        } else if let Some(&to) = self.route.get(self.next) {
+            let far = len(sub(to, pos));
+            if far < 6.0 {
+                self.next += 1;
+                self.marks.push((self.frames, format!("reached stop {} of the route", self.next)));
+            } else {
+                input.mv = go(to);
+                input.dash = far > 90.0 && self.frames % 170 == 120;
+            }
+        } else {
+            self.after += 1;
+        }
+        let seen = game.ticks;
+        game.update(scene, &input, cam_angle, dt);
+        self.frames += 1;
+        for e in game.events.iter().filter(|e| e.tick > seen) {
+            match e.what {
+                What::Hit { by, died, .. } if by == me => self.marks.push((self.frames, if died { "the player's killing blow".to_string() } else { "the player's swing hits".to_string() })),
+                What::Hit { on, .. } if on == me => self.marks.push((self.frames, format!("the player is hit: health {}", game.actors[me].health))),
+                What::Dash { .. } => self.marks.push((self.frames, "the player dashes".to_string())),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn report(&self) {
+        for (frame, what) in &self.marks {
+            println!("frame {frame}: {what}");
+        }
+    }
 }
 
 // -------------------------------------------------------------------------------------------------------------------

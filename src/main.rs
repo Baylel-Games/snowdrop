@@ -3,20 +3,21 @@
 //!   sprite-stack-engine                 a window with the city demo
 //!   sprite-stack-engine --bench         no window: draws frames off-screen and prints timings
 //!   sprite-stack-engine --compare       no window: draws each object like the skill's viewer and counts differing pixels
-//!   sprite-stack-engine --scene fight-test     a window with a swordsman to play: WASD, J or the mouse to slash, Space to dash
+//!   sprite-stack-engine --scene field   a window with the playable field: WASD, J or the mouse to slash, Space to dash
 //!
 //! Run `node tools/export.js` once first; it writes the `assets` folder this program loads.
 
 mod assets;
 mod collide;
 mod effects;
+mod field;
 mod game;
 mod render;
 mod scene;
 mod sprites;
 
 use assets::Assets;
-use game::{Game, Input, Script};
+use game::{Auto, Game, Input, Script};
 use render::{Globals, Instance, Renderer, SpriteInstance, MAX_PUSHERS, PASSES};
 use scene::{Camera, Options, Scene};
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Instant};
@@ -38,10 +39,12 @@ sprite-stack-engine [options]
 
   --scene NAME      city (default), sway-test: a field of swaying cars with a walker pushing through them,
                     sprite-test: the city with flat sprite characters, effects, flashes and a shake,
-                    or fight-test: a small arena with a swordsman to play and bandits to fight. With --bench a
+                    fight-test: a small arena with a swordsman to play and bandits to fight. With --bench a
                     script plays it (run at a wall, dash, slash out of and in range, kill, be hit) and prints
-                    PASS or FAIL lines; the exit code is 1 if any check fails
-  --script          window, fight-test: let that script play instead of the keys
+                    PASS or FAIL lines; the exit code is 1 if any check fails,
+                    or field: the playable scene, a windy meadow at dusk with a path through a torii to a shrine
+                    and bandits waiting there. With --bench a stand-in player walks it and fights
+  --script          window, fight-test or field: let the script or the stand-in player play instead of the keys
   --count N         objects in the scene (default 10000 in the city, 4000 in the sway test, 2500 in the sprite test)
   --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists; the sprite test falls
                     back to stand-in sheets it draws into out/sprites)
@@ -56,7 +59,7 @@ sprite-stack-engine [options]
   --shot FILE       save the last frame as a PNG
   --shot-frame N    --bench: save frame N (counted from 1) instead of the last one, and keep going
   --shot-scale N    make every pixel of that PNG N x N pixels (default 1)
-  --scale N         window: screen pixels per picture pixel (default 2)
+  --scale N         window: screen pixels per picture pixel (default 2; 3 in the field)
   --no-vsync        window: do not wait for the display
   --hidden          window: keep it invisible (for testing the window path)
   --bottom-up       emit slices bottom first instead of top first
@@ -64,8 +67,9 @@ sprite-stack-engine [options]
   --assets DIR      folder written by tools/export.js (default assets)
 
 Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
-In the fight test: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button
-slashes, Space or Shift dashes, Q/E turn the camera, which follows the player.";
+In the field and the fight test: WASD or arrows run (as seen on screen, however the camera is turned), J or the left
+mouse button slashes, Space or Shift dashes, Q/E turn the camera, which follows the player, R starts again (so does
+dying, after three seconds). 1-4, 0, L, O and Esc as above.";
 
 struct Args {
     bench: bool,
@@ -86,7 +90,7 @@ struct Args {
     turn: f32,
     frames: Option<usize>,
     size: (u32, u32),
-    scale: f32,
+    scale: Option<f32>,
     shot: Option<PathBuf>,
     shot_frame: Option<usize>,
     script: bool,
@@ -99,6 +103,7 @@ enum Kind {
     SwayTest,
     SpriteTest,
     FightTest,
+    Field,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -121,7 +126,7 @@ fn parse_args() -> Result<Args, String> {
         turn: 0.0,
         frames: None,
         size: (960, 540),
-        scale: 2.0,
+        scale: None,
         shot: None,
         shot_frame: None,
         script: false,
@@ -151,11 +156,12 @@ fn parse_args() -> Result<Args, String> {
                     "sway-test" => Kind::SwayTest,
                     "sprite-test" => Kind::SpriteTest,
                     "fight-test" => Kind::FightTest,
-                    other => return Err(format!("unknown scene {other}: there are city, sway-test, sprite-test and fight-test")),
+                    "field" => Kind::Field,
+                    other => return Err(format!("unknown scene {other}: there are city, sway-test, sprite-test, fight-test and field")),
                 }
             }
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
-            "--scale" => a.scale = value("--scale")?.parse().map_err(|_| "--scale needs a number")?,
+            "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
             "--shot" => a.shot = Some(PathBuf::from(value("--shot")?)),
             "--shot-scale" => a.shot_scale = value("--shot-scale")?.parse::<u32>().map_err(|_| "--shot-scale needs a number")?.clamp(1, 16),
             "--look" => {
@@ -177,17 +183,62 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
-/// The fight test's game and the script that can play it.
-type Fight = (Game, Script);
+/// Who plays a game when nobody is at the keys: the fight test's script, which checks what happens, or the field's
+/// stand-in player, which only plays.
+enum Pilot {
+    Test(Script),
+    Auto(Auto),
+}
 
-/// The scene the arguments ask for and, for the fight test, the game that runs in it.
+impl Pilot {
+    fn frame(&mut self, game: &mut Game, scene: &mut Scene, assets: &Assets, cam_angle: f32, dt: f32) {
+        match self {
+            Pilot::Test(script) => script.frame(game, scene, assets, cam_angle, dt),
+            Pilot::Auto(auto) => auto.frame(game, scene, cam_angle, dt),
+        }
+    }
+
+    fn done(&self) -> bool {
+        match self {
+            Pilot::Test(script) => script.done(),
+            Pilot::Auto(auto) => auto.done(),
+        }
+    }
+
+    /// Prints what happened; false when a check failed.
+    fn report(&self) -> bool {
+        match self {
+            Pilot::Test(script) => script.report(),
+            Pilot::Auto(auto) => {
+                auto.report();
+                true
+            }
+        }
+    }
+}
+
+/// A game and the pilot that can play it.
+type Fight = (Game, Pilot);
+
+/// The scene the arguments ask for and, for the fight test and the field, the game that runs in it.
 fn make_stage(args: &Args, assets: &Assets) -> Result<(Scene, Option<Fight>), String> {
     if args.scene == Kind::FightTest {
         let (mut scene, arena) = Scene::fight_test(assets, 7)?;
         let (game, dummy) = Game::fight_test(assets, &mut scene, &arena)?;
-        return Ok((scene, Some((game, Script::new(&arena, dummy)))));
+        return Ok((scene, Some((game, Pilot::Test(Script::new(&arena, dummy))))));
+    }
+    if args.scene == Kind::Field {
+        let (mut scene, stage) = Scene::field(assets, 7)?;
+        let (game, auto) = Game::field(assets, &mut scene, stage)?;
+        return Ok((scene, Some((game, Pilot::Auto(auto)))));
     }
     Ok((make_scene(args, assets)?, None))
+}
+
+/// A camera middle on whole px: a game's camera glides after the player, and between whole px every object would
+/// snap to the picture's pixels at a different moment and the scene would shimmer.
+fn whole(c: [f32; 2]) -> [f32; 2] {
+    [c[0].round(), c[1].round()]
 }
 
 /// Moves a camera's middle toward `to`: nine tenths of the way in a quarter of a second.
@@ -200,6 +251,7 @@ fn follow(center: &mut [f32; 2], to: [f32; 2], dt: f32) {
 fn make_scene(args: &Args, assets: &Assets) -> Result<Scene, String> {
     match args.scene {
         Kind::FightTest => Scene::fight_test(assets, 7).map(|(scene, _)| scene),
+        Kind::Field => Scene::field(assets, 7).map(|(scene, _)| scene),
         Kind::City => Scene::city(assets, args.count.unwrap_or(10_000), 7),
         Kind::SwayTest => Scene::sway_test(assets, &args.sway_object, args.count.unwrap_or(4000), 7),
         Kind::SpriteTest => {
@@ -223,6 +275,10 @@ fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline: boo
         blink[n * 2 + 1] = [b.period, b.phase, 0.0, 0.0];
     }
     let (pitch, block) = scene.streets.as_ref().map_or(([1.0, 1.0], [0.0, 0.0]), |s| (s.pitch, s.block));
+    let (ground, ground2) = match &scene.meadow {
+        Some(m) => ([2.0, m.swing, m.swing_len, m.half], [m.yard[0], m.yard[1], m.yard_r, 0.0]),
+        None => ([scene.streets.is_some() as u32 as f32, pitch[0], pitch[1], 0.0], [block[0], block[1], 0.0, 0.0]),
+    };
     let bg = assets.background;
     let wind = &scene.wind;
     let len = (wind.dir[0] * wind.dir[0] + wind.dir[1] * wind.dir[1]).sqrt().max(1e-6);
@@ -235,8 +291,8 @@ fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline: boo
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
         shake: [cam.shake[0].round(), cam.shake[1].round(), 0.0, 0.0],
         light: [light.sin(), -light.cos(), outline as u32 as f32, lit as u32 as f32],
-        ground: [scene.streets.is_some() as u32 as f32, pitch[0], pitch[1], 0.0],
-        ground2: [block[0], block[1], 0.0, 0.0],
+        ground,
+        ground2,
         bg: [bg[0] as f32, bg[1] as f32, bg[2] as f32, 255.0],
         world: [scene.world[0], scene.world[1], 0.0, 0.0],
         wind: [wind.dir[0] / len, wind.dir[1] / len, wind.strength.clamp(0.0, 1.0), scene.time],
@@ -299,7 +355,7 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
         let (center, angle) = if args.fit {
             ([scene.world[0] * 0.5, scene.world[1] * 0.5 - 100.0], 0.0)
         } else if fight.is_some() {
-            ([follower[0] + args.look[0], follower[1] + args.look[1]], args.turn.to_radians())
+            (whole([follower[0] + args.look[0], follower[1] + args.look[1]]), args.turn.to_radians())
         } else if args.scene != Kind::City {
             // a still camera, so pictures saved at different times show only what the test moves
             ([scene.focus[0] + args.look[0], scene.focus[1] + args.look[1]], args.turn.to_radians())
@@ -441,9 +497,9 @@ struct Demo {
     /// The fight test's game; `None` in every other scene, where the keys move the camera.
     game: Option<Game>,
     /// Plays the game instead of the keys (`--script`).
-    script: Option<Script>,
-    /// Slash and dash were pressed since the last frame.
-    pressed: [bool; 2],
+    script: Option<Pilot>,
+    /// Slash, dash and start again were pressed since the last frame.
+    pressed: [bool; 3],
     instances: Vec<Instance>,
     solid: Vec<SpriteInstance>,
     effects: Vec<SpriteInstance>,
@@ -500,7 +556,7 @@ impl App {
             scene,
             game,
             script,
-            pressed: [false; 2],
+            pressed: [false; 3],
             instances: Vec::new(),
             solid: Vec::new(),
             effects: Vec::new(),
@@ -509,7 +565,7 @@ impl App {
             auto: self.args.scene == Kind::City,
             lit: self.args.lit,
             outline: true,
-            scale: self.args.scale.max(0.1),
+            scale: self.args.scale.unwrap_or(if self.args.scene == Kind::Field { 3.0 } else { 2.0 }).max(0.1),
             last: now,
             frame: 0,
             tally: (0, 0.0, now),
@@ -519,7 +575,8 @@ impl App {
 }
 
 impl Demo {
-    fn frame(&mut self, assets: &Assets, top_first: bool) {
+    fn frame(&mut self, assets: &Assets, args: &Args) {
+        let top_first = args.top_first;
         let now = Instant::now();
         // the script counts frames of 1/60 s, however fast the window really draws them
         let dt = if self.script.is_some() { 1.0 / 60.0 } else { (now - self.last).as_secs_f32().min(0.1) };
@@ -535,7 +592,14 @@ impl Demo {
         if mx != 0.0 || my != 0.0 || spin != 0.0 {
             self.auto = false;
         }
-        let [slash, dash] = std::mem::take(&mut self.pressed);
+        let [slash, dash, again] = std::mem::take(&mut self.pressed);
+        // start again: when asked, and three seconds after the player has died
+        let lost = self.game.as_ref().is_some_and(|g| g.actors.get(g.player).is_some_and(|p| !p.alive() && p.state_time > 3.0));
+        if self.game.is_some() && self.script.is_none() && (again || lost) {
+            if let Ok((scene, Some((game, _)))) = make_stage(args, assets) {
+                (self.scene, self.game) = (scene, Some(game));
+            }
+        }
         if let Some(game) = &mut self.game {
             // the keys drive the player, as seen on screen, and the camera goes after them
             self.angle += spin * 1.5 * dt;
@@ -557,7 +621,8 @@ impl Demo {
 
         self.renderer.resize(((self.config.width as f32 / self.scale).ceil() as u32, (self.config.height as f32 / self.scale).ceil() as u32));
         let (w, h) = self.renderer.size();
-        let cam = Camera { center: self.center, angle: self.angle, view: [w as f32, h as f32], squash: SQUASH, shake: self.scene.shake.offset };
+        let center = if self.game.is_some() { whole(self.center) } else { self.center };
+        let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash: SQUASH, shake: self.scene.shake.offset };
         let t0 = Instant::now();
         let seen = self.scene.emit(assets, &cam, &Options { spacing: 1.0, top_first }, &mut self.instances);
         self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
@@ -586,8 +651,14 @@ impl Demo {
         let since = self.tally.2.elapsed().as_secs_f32();
         if since >= 0.5 {
             let n = self.tally.0 as f32;
+            // there is no health bar yet: the title says how the fight stands
+            let fight = self.game.as_ref().map_or(String::new(), |g| {
+                let health = g.actors.get(g.player).map_or(0.0, |p| p.health);
+                let foes = g.actors.iter().filter(|a| a.alive() && a.team != 0).count();
+                format!("health {health:.0}, {foes} bandits left | ")
+            });
             self.window.set_title(&format!(
-                "sprite-stack-engine | {} objects, {} in view, {} slices | build {:.2} ms, GPU {:.2} ms | {:.0} fps | {} x {} px",
+                "sprite-stack-engine | {fight}{} objects, {} in view, {} slices | build {:.2} ms, GPU {:.2} ms | {:.0} fps | {} x {} px",
                 self.scene.objects.len(), seen, self.instances.len(), self.tally.1 / n, self.gpu_ms, n / since, w, h
             ));
             self.tally = (0, 0.0, Instant::now());
@@ -630,6 +701,7 @@ impl ApplicationHandler for App {
                 match code {
                     KeyCode::Escape => event_loop.exit(),
                     KeyCode::KeyJ => demo.pressed[0] = true,
+                    KeyCode::KeyR => demo.pressed[2] = true,
                     KeyCode::Space | KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.game.is_some() => demo.pressed[1] = true,
                     KeyCode::Space => demo.auto = !demo.auto,
                     KeyCode::KeyL => demo.lit = !demo.lit,
@@ -651,7 +723,7 @@ impl ApplicationHandler for App {
             return;
         }
         let Some(demo) = &mut self.demo else { return };
-        demo.frame(&self.assets, self.args.top_first);
+        demo.frame(&self.assets, &self.args);
         if self.args.frames.is_some_and(|n| demo.frame >= n) {
             if let Some(path) = &self.args.shot {
                 let (w, h) = demo.renderer.size();
@@ -671,7 +743,7 @@ fn run() -> Result<(), String> {
     // The sprite and fight tests must run before there is any sprite art: with no folder named and none in the assets, it
     // draws stand-in sheets into out/sprites (never into assets) and loads those.
     let mut sprites = args.sprites.clone();
-    if matches!(args.scene, Kind::SpriteTest | Kind::FightTest) && sprites.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
+    if matches!(args.scene, Kind::SpriteTest | Kind::FightTest | Kind::Field) && sprites.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
         let dir = PathBuf::from("out/sprites");
         sprites::write_placeholders(&dir)?;
         println!("no sprite art yet: using stand-in sheets drawn into {}", dir.display());

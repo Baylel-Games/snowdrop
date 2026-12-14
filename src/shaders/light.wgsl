@@ -13,8 +13,8 @@ struct Globals {
   cam: vec4<f32>,      // centre x, y, cos, sin of the camera turn
   shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), unused
   light: vec4<f32>,    // light direction x, y on screen, outline on, lighting on
-  ground: vec4<f32>,   // 0 flat colour / 1 city streets, street pitch x, y, unused
-  ground2: vec4<f32>,  // block width, height, unused
+  ground: vec4<f32>,   // 0 flat colour / 1 city streets / 2 meadow; streets: pitch x, y; meadow: path swing, swing length, half width
+  ground2: vec4<f32>,  // streets: block width, height; meadow: the yard's middle x, y and radius
   bg: vec4<f32>,       // flat ground colour 0..255
   world: vec4<f32>,    // world width, height
   wind: vec4<f32>,     // used by slices.wgsl
@@ -111,11 +111,66 @@ fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
 
 fn px(v: vec3<f32>) -> vec3<f32> { return floor(clamp(v, vec3<f32>(0.0), vec3<f32>(255.0)) + 0.5); }
 
-// The ground under a screen pixel, 0..255: one flat colour, or city blocks and streets drawn from the world position.
+// A number 0..1 for a whole-number place. Integer arithmetic only, so scene.rs computes the very same numbers and
+// can plant grass where this file paints grass.
+fn hash2(p: vec2<i32>) -> f32 {
+  var h = (u32(p.x) * 0x9E3779B1u) ^ (u32(p.y) * 0x85EBCA77u);
+  h ^= h >> 15u; h *= 0x2C1B3C6Du; h ^= h >> 12u; h *= 0x297A2D39u; h ^= h >> 15u;
+  return f32(h & 0xFFFFu) / 65535.0;
+}
+// Smooth noise 0..1 that changes over about `cell` px.
+fn vnoise(p: vec2<f32>, cell: f32) -> f32 {
+  let q = p / cell;
+  let i = floor(q);
+  let f = q - i;
+  let u = f * f * (3.0 - 2.0 * f);
+  let n = vec2<i32>(i);
+  return mix(mix(hash2(n), hash2(n + vec2<i32>(1, 0)), u.x), mix(hash2(n + vec2<i32>(0, 1)), hash2(n + vec2<i32>(1, 1)), u.x), u.y);
+}
+
+// The meadow at dusk: a grass floor in a few warm greens, bare earth where the noise runs high (scene.rs plants no
+// tufts there), and a trodden path that swings south from a round yard. `Meadow` in scene.rs has the same shapes.
+fn meadow_at(w: vec2<f32>) -> vec3<f32> {
+  let speck = hash2(vec2<i32>(w));
+  let n2 = vnoise(w + vec2<f32>(311.0, 97.0), 53.0);
+  let bare = vnoise(w, 190.0) * 0.65 + n2 * 0.35;
+  let yard = g.ground2.xy;
+  let south = w.y - yard.y;
+  var d = length(w - yard) - g.ground2.z;
+  if (south > 0.0) {
+    let mid = yard.x + g.ground.y * sin(south * 6.2832 / g.ground.z) * clamp((south - 340.0) / 300.0, 0.0, 1.0);
+    d = min(d, abs(w.x - mid) - g.ground.w);
+  }
+  d += (vnoise(w, 11.0) - 0.5) * 7.0;                                // a ragged edge
+  if (d < 0.0) {
+    if (speck > 0.95) { return vec3<f32>(178.0, 150.0, 110.0); }     // pebbles
+    if (speck < 0.08) { return vec3<f32>(126.0, 98.0, 68.0); }
+    if (d > -2.5) { return vec3<f32>(128.0, 100.0, 68.0); }          // darker toward the grass
+    return vec3<f32>(152.0, 122.0, 84.0);
+  }
+  if (d < 2.0) { return vec3<f32>(66.0, 66.0, 36.0); }
+  let dither = (speck - 0.5) * 0.09;
+  if (bare + dither > 0.63) {
+    if (speck > 0.93) { return vec3<f32>(132.0, 106.0, 72.0); }
+    if (speck < 0.05) { return vec3<f32>(96.0, 78.0, 54.0); }
+    let blotch = vnoise(w + vec2<f32>(57.0, 911.0), 19.0) + dither * 3.0;
+    if (blotch > 0.66) { return vec3<f32>(102.0, 90.0, 56.0); }       // a little moss
+    return select(vec3<f32>(110.0, 88.0, 60.0), vec3<f32>(120.0, 96.0, 64.0), bare + dither > 0.69);
+  }
+  if (bare + dither > 0.60) { return vec3<f32>(88.0, 82.0, 46.0); }  // thin grass round the bare patches
+  let tone = n2 + (speck - 0.5) * 0.25;
+  if (tone > 0.62) { return vec3<f32>(96.0, 100.0, 48.0); }
+  if (tone > 0.38) { return vec3<f32>(82.0, 90.0, 44.0); }
+  return vec3<f32>(70.0, 80.0, 42.0);
+}
+
+// The ground under a screen pixel, 0..255: one flat colour, city blocks and streets, or a meadow, drawn from the
+// world position.
 fn ground_at(p: vec2<f32>) -> vec3<f32> {
   if (g.ground.x < 0.5) { return g.bg.rgb; }
   let r = vec2<f32>(p.x - g.view.x * 0.5 - g.shake.x, (p.y - g.view.y * 0.5 - g.shake.y) / g.view.z);
   let w = floor(g.cam.xy + vec2<f32>(r.x * g.cam.z + r.y * g.cam.w, -r.x * g.cam.w + r.y * g.cam.z));
+  if (g.ground.x > 1.5) { return meadow_at(w); }
   if (w.x < 0.0 || w.y < 0.0 || w.x >= g.world.x || w.y >= g.world.y) { return vec3<f32>(16.0, 19.0, 25.0); }
   let pitch = g.ground.yz;
   let block = g.ground2.xy;
@@ -243,6 +298,8 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   // hit flash: an object or sprite pixel goes toward white, whatever the lighting made of it
   let flash = me.g >> 8u;
   if (object && flash != 0u) { out = mix(out, vec3<f32>(255.0), f32(flash) / 255.0); }
+  // dusk over the meadow: the low sun warms what it lights and the dark goes toward violet; lamps keep their colour
+  if (g.ground.x > 1.5 && !lamp) { out = out * vec3<f32>(1.08, 0.95, 0.80) + vec3<f32>(8.0, 2.0, 12.0); }
   // effects go over everything: fx.a of the scene is hidden, fx.rgb is added
   if (fx) {
     let f = textureLoad(fx_tex, p, 0);
