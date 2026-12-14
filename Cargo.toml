@@ -2,7 +2,7 @@
 name = "sprite-stack-engine"
 version = "0.1.0"
 edition = "2021"
-description = "Prototype GPU renderer for sprite-stacked objects"
+description = "GPU engine for sprite-stacked games: renderer, wind, flat sprites, particles and collisions"
 license = "MIT"
 
 [dependencies]

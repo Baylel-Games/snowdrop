@@ -8,12 +8,13 @@
 //! A hit takes health, knocks the victim back, flashes it white, throws sparks, a hit flash and blood, shakes the
 //! camera and stops the game clock for a few ticks (hit-stop): actors freeze while particles and the shake go on.
 //!
-//! `Script` plays a fixed sequence of inputs and checks what happened, for `--bench --scene fight-test`.
+//! `Script` plays a fixed sequence of inputs and checks what happened, for the fight test (`--bench --scene fight-test`).
 
-use crate::assets::Assets;
-use crate::collide::{self, overlap, Arc, Circle, World};
-use crate::effects::Burst;
-use crate::scene::{facing, Arena, Pusher, Scene, Sprite};
+use sprite_stack_engine::assets::Assets;
+use sprite_stack_engine::collide::{self, overlap, Arc, Circle, World};
+use sprite_stack_engine::effects::Burst;
+use crate::arena::Arena;
+use sprite_stack_engine::scene::{facing, Pusher, Scene, Sprite};
 
 /// Seconds in one step of the game.
 pub const TICK: f32 = 1.0 / 120.0;

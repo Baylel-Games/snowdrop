@@ -21,7 +21,7 @@ const fs = require("fs"), path = require("path"), zlib = require("zlib");
 const args = process.argv.slice(2);
 const CONTACT = args.includes("--contact");
 const outDir = args.filter(a => !a.startsWith("--"))[0] || "assets";
-const SQUASH = 0.75;                  // the engine's ground squash (src/main.rs SQUASH)
+const SQUASH = 0.75;                  // the engine's ground squash (src/app.rs SQUASH)
 const CELL = 64, PIVOT = [32, 46];    // character cells; a sword at full reach needs more room than 48 px
 const OUTLINE = [24, 18, 30];
 

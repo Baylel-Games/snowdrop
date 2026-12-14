@@ -4,7 +4,10 @@ A prototype GPU renderer for sprite-stacked objects, in Rust with `wgpu`. It loa
 [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill) makes (slice sheets, moving parts,
 walk frames, blinking lamps) and draws a city of 10,000 of them with the skill's lighting, outline and lamp halos.
 
-On top of the renderer there is now a first playable scene, the field: a windy meadow at dusk where a swordsman
+The engine is a library (`src/lib.rs`): drawing, wind, flat sprites, particles, collisions, and a window and
+benchmark to run a scene with. It knows no game. `src/main.rs` is its own viewer, the city.
+
+A small game built on it is an example, `examples/field`: a windy meadow at dusk where a swordsman
 walks a path through a torii to a shrine and fights the bandits waiting there. It is a prototype to judge the feel
 by, not a game: one scene, no sound, no menus, no health bar.
 
@@ -13,13 +16,13 @@ by, not a game: one scene, no sound, no menus, no health bar.
 
 (Also docs/field-2.png, a hit on the path, and docs/field-4.png, at the shrine. All four are 640 x 360 pictures
 drawn off-screen with a stand-in player at the keys, saved at twice their size: frames 215, 352, 968 and 1140 of
-`--bench --scene field`.)
+`cargo run --release --example field -- --bench`.)
 
 ## Run it
 
 ```
-cargo run --release -- --scene field    # the playable field
-cargo run --release                     # a window with the city
+cargo run --release --example field     # the playable field
+cargo run --release                     # the engine's viewer: a window with the city
 ```
 
 The `assets` folder is in the repository. To rebuild it (the skill's example page is not in this repository; it
@@ -44,19 +47,20 @@ The title bar shows objects in view, slices drawn and frame times.
 cargo run --release -- --bench                  # no window: timings for a 960 x 540 picture
 cargo run --release -- --bench --fit            # the whole city in one picture, every object in view
 cargo run --release -- --compare                # draw each object like the skill's viewer and count differing pixels
-cargo run --release -- --bench --scene field    # a stand-in player walks the field and fights; timings at the end
-cargo run --release -- --bench --scene fight-test   # a scripted fight in a small arena, with PASS/FAIL checks
-cargo run --release -- --help                   # every flag, and the other test scenes (sway-test, sprite-test)
+cargo run --release -- --help                   # every flag, and the test scenes (sway-test, sprite-test)
+
+cargo run --release --example field -- --bench                      # a stand-in player walks the field and fights; timings at the end
+cargo run --release --example field -- --bench --scene fight-test   # a scripted fight in a small arena, with PASS/FAIL checks
 ```
 
-`--bench --scene field --size 640x360 --frames N --shot f.png --shot-scale 2` saves frame N of that walk; the frame
+`cargo run --release --example field -- --bench --size 640x360 --frames N --shot f.png --shot-scale 2` saves frame N of that walk; the frame
 numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
 stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
 
 ## The field
 
 - **Scenery** (`art/field-objects.html`, drawn with the skill): grass, pampas, maple, pine, rock, stone lantern,
-  torii, shrine, fence, banner, three paints each. `src/field.rs` places about 34,500 of them by rule from a seed:
+  torii, shrine, fence, banner, three paints each. `examples/field/field.rs` places about 34,500 of them by rule from a seed:
   grass in drifts with clearings, pampas in clumps, trees by kind, a fenced yard.
 - **The edge**: a belt of trees stands inside the world's edge, with walls (not drawn) along its inner side, 96 px
   in, and a fence where the path leaves southward. The camera stops where its picture would show past the world's
@@ -73,7 +77,7 @@ stops the script early and reports only the checks it got to (`--shot-frame N` s
 - **Characters and effects** (`tools/make-sprites.js`): flat sprites in 8 directions, drawn into the same picture and
   depth buffer as the slices, so they go behind and in front of things without sorting. Slash arcs, sparks, blood,
   dust and falling petals are CPU particles.
-- **The fight** (`src/game.rs`, `src/collide.rs`): a fixed 120 Hz step; circles and boxes that cannot be walked
+- **The fight** (`examples/field/game.rs` on the engine's `src/collide.rs`): a fixed 120 Hz step; circles and boxes that cannot be walked
   through; a slash that hits what is in its arc; knockback, hit flash, hit-stop and screen shake. Bandits come at the
   player's side as the picture shows it, not from above or below, where one fighter hides the other. The dead fall
   to one side and go dark.
@@ -126,10 +130,9 @@ has no wind).
 
 ## Not done yet
 
-- The field has never been played by a person: no visible window was opened while it was built. Everything about
-  its feel (run speed, slash timing, hit-stop, shake, knockback, wind, how dangerous the bandits are) was set from
-  still pictures and numbers. The key and mouse mapping was checked by reading the code and by running the window
-  hidden, not by pressing keys.
+- The field was built without anyone playing it: everything about its feel (run speed, slash timing, hit-stop,
+  shake, knockback, wind, how dangerous the bandits are) was set from still pictures and numbers, and has been
+  played only briefly since. None of it is tuned by hand yet.
 - The bandits are easy: one that is hit is staggered until the next hit lands (the stand-in player is never hit),
   they walk straight to their place beside the player with no path-finding, and there are only four. There is no sound, no health bar (the title bar has the number), no
   win or lose screen: dying or R starts the scene again.
