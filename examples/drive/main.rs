@@ -12,6 +12,7 @@ use snowdrop::effects::Effects;
 use snowdrop::scene::{facing, Coast, Light, Motion, Object, Rng, Scene, Sky, Wind};
 use snowdrop::ui::{self, Ui, UiInput};
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const HELP: &str = "\
 drive: a coast road at sunset
 
@@ -218,7 +219,14 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     Ok(Setup { play: Some(Box::new(drive)), scale: 3.0, tilt: TILT, ..Setup::new(scene) })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let help = format!("{HELP}{}", app::OPTIONS);
     app::main("drive", &help, &|_| false, &make);
+}
+
+/// In a browser: the assets come in one pack, which tools/build-web.js writes before it builds this.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    app::web("drive", include_bytes!("../../target/web-assets.pack"), &make);
 }

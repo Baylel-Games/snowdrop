@@ -2,4 +2,6 @@
 /out
 /.claude
 /web/pkg
-/web/*.pack
+
+/web/img
+/.wrangler

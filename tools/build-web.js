@@ -1,10 +1,18 @@
-// Builds the field for a browser into web/:  node tools/build-web.js   then   node tools/serve-web.js
+// Builds the browser demo into web/: a landing page and the field and drive examples.
+//   node tools/build-web.js   then   node tools/serve-web.js   (or upload web/ to any static host)
 // One-time setup:  rustup target add wasm32-unknown-unknown   and   cargo install wasm-bindgen-cli --version <the
 // wasm-bindgen version in Cargo.lock>
 const { execFileSync } = require("child_process");
-const path = require("path");
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: path.join(__dirname, ".."), stdio: "inherit" });
-run("cargo", ["run", "--release", "--", "--pack", "web/field.pack"]);
-run("cargo", ["build", "--release", "--target", "wasm32-unknown-unknown", "--example", "field"]);
-run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", "web/pkg", "target/wasm32-unknown-unknown/release/examples/field.wasm"]);
-console.log("built: web/index.html, web/pkg/field.js, web/pkg/field_bg.wasm");
+const fs = require("fs"), path = require("path");
+const root = path.join(__dirname, "..");
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
+run("cargo", ["run", "--release", "--", "--pack", "target/web-assets.pack"]);
+for (const game of ["field", "drive"]) {
+  run("cargo", ["build", "--release", "--target", "wasm32-unknown-unknown", "--example", game]);
+  run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", "web/pkg", `target/wasm32-unknown-unknown/release/examples/${game}.wasm`]);
+}
+fs.mkdirSync(path.join(root, "web/img"), { recursive: true });
+for (const [from, to] of [["docs/logo.svg", "logo.svg"], ["docs/logo.png", "icon.png"], ["docs/social.png", "social.png"], ["docs/field-3.png", "field.png"], ["docs/drive-sunset.png", "drive.png"]]) {
+  fs.copyFileSync(path.join(root, from), path.join(root, "web/img", to));
+}
+console.log("built web/: index.html, play.html, pkg/, img/");
