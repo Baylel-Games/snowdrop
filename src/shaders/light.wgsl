@@ -195,6 +195,88 @@ fn meadow_at(w: vec2<f32>) -> vec3<f32> {
   return vec3<f32>(70.0, 80.0, 42.0);
 }
 
+// The screen row the coast's horizon is on (for a camera that has not turned).
+fn horizon_row() -> f32 {
+  return g.view.y * 0.5 + g.shake.y + (g.ground.w - g.cam.y) * g.view.z;
+}
+fn band(c: vec3<f32>, p: vec2<f32>, step: f32) -> vec3<f32> {
+  return floor(c / step + hash2(vec2<i32>(p))) * step;
+}
+
+// A coast road at sunset (`Coast` in scene.rs). On land: asphalt with lane marks and neon edges, and a dark plain
+// with a glowing grid. Past the shore everything goes by the screen row: sea up to the horizon, then far hills, a
+// striped sun and a sky that runs from orange through pink to deep violet, with stars as the sun goes.
+fn coast_at(p: vec2<f32>, w: vec2<f32>) -> vec3<f32> {
+  let speck = hash2(vec2<i32>(w));
+  let sunk = clamp(g.ground2.y, 0.0, 1.0);
+  let t = g.wind.w;
+  if (w.y >= g.ground2.x) {
+    let d = abs(w.y - g.ground.y);
+    let half = g.ground.z;
+    if (d < half) {
+      if (d > half - 6.0) { return vec3<f32>(255.0, 72.0, 176.0); }                      // neon edge lines
+      let lane = abs(d - half / 3.0);
+      let x = w.x - floor(w.x / 96.0) * 96.0;
+      if (lane < 2.5 && x < 44.0) { return vec3<f32>(226.0, 214.0, 240.0); }            // lane dashes
+      if (speck > 0.93) { return vec3<f32>(62.0, 50.0, 90.0); }
+      return select(vec3<f32>(40.0, 32.0, 62.0), vec3<f32>(46.0, 36.0, 70.0), speck > 0.5);
+    }
+    if (d < half + 7.0) { return vec3<f32>(24.0, 12.0, 44.0); }                          // kerb
+    // the plain: grid lines every 64 px, cyan across the view and magenta along it; a line into the distance is
+    // 5 px of ground so that it is still a pixel on screen
+    let gx = w.x - floor(w.x / 64.0) * 64.0;
+    let gy = (w.y - g.ground.y) - floor((w.y - g.ground.y) / 64.0) * 64.0;
+    if (gy < 5.0) { return vec3<f32>(34.0, 214.0, 226.0); }
+    if (gx < 2.0) { return vec3<f32>(232.0, 60.0, 190.0); }
+    if (gy < 10.0 || gx < 4.0) { return vec3<f32>(46.0, 30.0, 92.0); }                    // the lines' glow
+    return select(vec3<f32>(26.0, 13.0, 50.0), vec3<f32>(31.0, 16.0, 58.0), speck > 0.6);
+  }
+  let hy = horizon_row();
+  let cx = g.view.x * 0.5;
+  let r = 46.0;
+  let sun = vec2<f32>(cx, hy - r * (1.05 - 1.9 * sunk));
+  let night = smoothstep(0.55, 1.0, sunk);
+  if (p.y >= hy) {
+    // sea: darker toward the viewer, with the sun's broken road of light down the middle
+    let depth = (p.y - hy) / max(g.view.y - hy, 1.0);
+    var c = mix(vec3<f32>(214.0, 96.0, 150.0), vec3<f32>(44.0, 22.0, 88.0), clamp(depth * 5.0, 0.0, 1.0));
+    c = mix(c, vec3<f32>(22.0, 16.0, 60.0), night * 0.8);
+    let row = i32(p.y);
+    let wide = 6.0 + (p.y - hy) * 0.9;
+    let off = abs(p.x - cx + (hash2(vec2<i32>(row, i32(t * 3.0))) - 0.5) * 6.0);
+    let lit = hash2(vec2<i32>(i32((p.x + t * 9.0 * (hash2(vec2<i32>(row, 3)) - 0.5)) / 5.0), row));
+    if (off < wide && lit > 0.35 + 0.5 * off / wide && sun.y - r < hy) { return mix(vec3<f32>(255.0, 196.0, 130.0), c, night); }
+    if (lit > 0.965) { return c * 1.35 + vec3<f32>(20.0); }
+    return band(c, p, 8.0);
+  }
+  // sky
+  let k = (hy - p.y) / max(hy, 1.0);
+  var c = mix(vec3<f32>(255.0, 150.0, 84.0), vec3<f32>(244.0, 78.0, 148.0), smoothstep(0.0, 0.22, k));
+  c = mix(c, vec3<f32>(120.0, 44.0, 160.0), smoothstep(0.2, 0.6, k));
+  c = mix(c, vec3<f32>(34.0, 18.0, 82.0), smoothstep(0.55, 1.0, k));
+  c = mix(c, c * vec3<f32>(0.22, 0.2, 0.5) + vec3<f32>(6.0, 4.0, 22.0), night);
+  c = band(c, p, 10.0);
+  if (k > 0.25 && hash2(vec2<i32>(p)) > 0.9992 - 0.006 * sunk) { c = mix(c, vec3<f32>(255.0, 240.0, 255.0), 0.25 + 0.75 * sunk); }
+  // the sun: yellow at the top to hot pink at the bottom, cut by gaps that widen downward
+  let d = length(p - sun);
+  if (d < r) {
+    let down = (p.y - (sun.y - r * 0.15)) / (r * 1.15);
+    let gap = down > 0.0 && fract((p.y - sun.y) / 8.0) < 0.14 + down * 0.6;
+    if (!gap) { c = mix(vec3<f32>(255.0, 232.0, 110.0), vec3<f32>(255.0, 56.0, 150.0), clamp((p.y - sun.y + r) / (2.0 * r), 0.0, 1.0)); c = floor(c / 12.0 + 0.5) * 12.0; }
+  } else {
+    c += vec3<f32>(90.0, 30.0, 60.0) * floor(max(0.0, 1.0 - (d - r) / (r * 1.4)) * 5.0) / 5.0 * (1.0 - night);
+  }
+  // far hills in front of it, sliding slowly as the road goes by
+  let x = p.x + g.ground2.z * 0.04;
+  let hill = 6.0 + 20.0 * vnoise(vec2<f32>(x, 7.0), 61.0) + 9.0 * vnoise(vec2<f32>(x, 91.0), 17.0);
+  if (hy - p.y < hill) {
+    if (hy - p.y > hill - 1.5) { return mix(vec3<f32>(214.0, 70.0, 170.0), vec3<f32>(70.0, 40.0, 130.0), night); }
+    let gxh = x - floor(x / 12.0) * 12.0;
+    return select(mix(vec3<f32>(58.0, 22.0, 96.0), vec3<f32>(20.0, 12.0, 50.0), night), vec3<f32>(96.0, 36.0, 140.0), gxh < 1.0 && night < 0.5);
+  }
+  return c;
+}
+
 // The ground under a screen pixel, 0..255: one flat colour, city blocks and streets, or a meadow, drawn from the
 // world position.
 fn world_at(p: vec2<f32>) -> vec2<f32> {
@@ -205,6 +287,7 @@ fn world_at(p: vec2<f32>) -> vec2<f32> {
 fn ground_at(p: vec2<f32>) -> vec3<f32> {
   if (g.ground.x < 0.5) { return g.bg.rgb; }
   let w = world_at(p);
+  if (g.ground.x > 2.5) { return coast_at(p, w); }
   if (g.ground.x > 1.5) {
     // Past the world's edge nothing is planted: there it is the dark floor of the wood that stands round the field,
     // with a ragged edge. (The field's own camera never looks this far.)
@@ -339,7 +422,10 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   // The time of day colours everything but the lamps. Near a light the pixel goes back toward what it was before
   // that, tinted by the light: by night a lantern stands in a pool of its own daylight, and whoever walks into it
   // is lit. The light falls on the ground under the pixel, which for an object is as far below it as it is high.
-  if (g.grade_mul.w > 0.5 && !lamp) {
+  // (a coast's sea and sky are painted in their final colours and are no ground for a light to fall on)
+  // and its neon lines shine by themselves, so the night does not dim them
+  let backdrop = !object && g.ground.x > 2.5 && (world_at(pos.xy).y < g.ground2.x || (!outline && max(ground.r, max(ground.g, ground.b)) > 200.0 && (me.g & SHADOW) == 0u));
+  if (g.grade_mul.w > 0.5 && !lamp && !backdrop) {
     let plain = out;
     out = out * g.grade_mul.rgb + g.grade_add.rgb;
     let count = i32(g.grade_add.w);
