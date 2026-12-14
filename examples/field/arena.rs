@@ -77,7 +77,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Arena), String> {
                 let o = objects.last_mut().unwrap();
                 let tone = vnoise([at[0] + 500.0, at[1] + 500.0], 90.0) + (size - 0.5) * 0.2;
                 o.paint = (if tone > 0.6 { 1 } else if tone < 0.4 { 2 } else { 0 }) % assets.defs[o.def].paints.len();
-                o.scale = 1.1 + size * 0.5;
+                o.def = assets.sized(o.def, 1.1 + size * 0.5);
             }
         }
     }

@@ -15,7 +15,7 @@ by, not a game: one scene, no sound, no menus, no health bar.
 ![a hit in the shrine yard](docs/field-3.png)
 
 (Also docs/field-2.png, a hit on the path, and docs/field-4.png, at the shrine. All four are 640 x 360 pictures
-drawn off-screen with a stand-in player at the keys, saved at twice their size: frames 215, 352, 968 and 1140 of
+drawn off-screen with a stand-in player at the keys, saved at twice their size: frames 215, 342, 1147 and 2150 of
 `cargo run --release --example field -- --bench`.)
 
 ## Run it
@@ -71,9 +71,11 @@ stops the script early and reports only the checks it got to (`--shot-frame N` s
   gusts that roll across the field. Fighters push grass aside, and grass and pampas they stand in are trodden down:
   the slice shader leaves out the upper slices near a fighter (all but the lowest 3 px within 15 px, more further
   out) and darkens the rest, so a fighter in thick grass stands in a dark hollow and is seen whole.
-- **Scale**: an object can be drawn at any size (`Object::scale`). The buildings and trees were drawn small, so the
-  field draws them at about twice their size next to the 30 px characters; their pixels are therefore twice as big
-  as the characters' pixels.
+- **Sizes**: the buildings and trees were drawn small next to the 30 px characters. Stretching them when they are
+  drawn (`Object::scale`, which still exists) makes their pixels bigger than everything else's, so instead the
+  exporter redraws them at the sizes the field wants (`sizes: [1.5, 2]` in the page gives `id@1.5` and `id@2`,
+  enlarged slice by slice with the Scale2x rule) and the field asks for the nearest (`Assets::sized`). Every pixel
+  on screen is one size.
 - **Characters and effects** (`tools/make-sprites.js`): flat sprites in 8 directions, drawn into the same picture and
   depth buffer as the slices, so they go behind and in front of things without sorting. Slash arcs, sparks, blood,
   dust and falling petals are CPU particles.
@@ -118,13 +120,13 @@ The field, 34,527 objects, with the stand-in player walking and fighting:
 
 | Picture | Objects in view | Slices drawn | Frame | GPU part |
 | --- | --- | --- | --- | --- |
-| 960 x 540 | 4,000 | 57,000 | 1.2 ms | 0.17 ms |
-| 1920 x 1080 | 16,700 | 238,000 | 3.9 ms | 0.48 ms |
+| 960 x 540 | 3,800 | 52,000 | 1.0 ms | 0.17 ms |
+| 1920 x 1080 | 16,600 | 227,000 | 3.4 ms | 0.48 ms |
 
 Most of the field's frame is the CPU walking all 34,500 objects to find the ones in view and writing their slices;
 there is no grid to skip the far ones yet. The game step itself takes 0.003 ms.
 
-The `--compare` figures above were for the city's five objects. With the field's ten there are 45 pictures, and
+The `--compare` figures above were for the city's five objects. With the field's ten and their 16 redrawn sizes there are 93 pictures, and
 still no pixel differs by more than 2 levels (swaying objects are compared standing still, since the skill's viewer
 has no wind).
 
@@ -142,7 +144,7 @@ has no wind).
 - A character directly behind another, or behind a tree, the torii, the shrine or a lantern, is hidden; nothing
   fades or outlines them. The trodden hollow follows a fighter at once and springs back at once behind them: there
   is no trail. How it and the wind in thick grass look in motion has not been seen.
-- Characters are lit as one flat height and their pixels are half the size of the scaled scenery's.
+- Characters are lit as one flat height. Scenery comes in two or three sizes of each kind, not any size.
 - The slash arc is one picture turned to the facing; it keeps playing during hit-stop. Particles do not collide with
   objects. Dead bodies lie where they fall and can overlap a lantern; they leave no blood on the ground. The light
   that arcs and sparks throw on the ground is faint against the field's bright ground. Fallen maple petals are the

@@ -859,8 +859,10 @@ function lightStack(buf, height, sheet, lightDeg, k) {
 //   sway   how far the object bends in the wind, 0 (rigid, the default) to 1 (bends fully)
 //   solid  what a character cannot walk through, in px around the pivot: one number is the radius of a round trunk or base,
 //          [halfWidth, halfDepth] is a box. Left out, the object can be walked through.
+//   sizes  the exporter also writes the object redrawn at these sizes, as id@size: [1.5, 2] gives id@1.5 and id@2.
 var OBJECTS = [
   {
+    sizes: [1.3, 1.6],
     id: "grass", name: "Grass", w: 12, h: 12, count: 9, view: 64, pos: [32, 44],
     maxSpacing: 2, shadowSlice: 0, sheetScale: 3, build: buildGrass, paintLabel: "Season", sway: 1,
     note: "Thin blades that lean out as they rise.",
@@ -871,6 +873,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.3, 1.6],
     id: "pampas", name: "Pampas", w: 16, h: 16, count: 20, view: 96, pos: [48, 76],
     maxSpacing: 2, shadowSlice: 3, sheetScale: 3, build: buildPampas, paintLabel: "Plumes", sway: 1,
     note: "Arching leaves below, pale plumes on thin stalks above.",
@@ -881,6 +884,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.8, 2.2],
     id: "maple", name: "Maple", w: 40, h: 40, count: 38, view: 160, pos: [80, 120],
     maxSpacing: 1.5, shadowSlice: 25, sheetScale: 2, build: buildMaple, paintLabel: "Leaves", sway: 0.35, solid: 3,
     note: "The trunk stands on the pivot; the crown starts at slice 18.",
@@ -891,6 +895,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.8, 2.2],
     id: "pine", name: "Pine", w: 40, h: 40, count: 40, view: 160, pos: [80, 120],
     maxSpacing: 1.5, shadowSlice: 36, sheetScale: 2, build: buildPine, paintLabel: "Needles", sway: 0.25, solid: 3,
     note: "A bent trunk with five flat pads of needles.",
@@ -901,6 +906,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.4, 2, 2.5],
     id: "rock", name: "Rock", w: 20, h: 16, count: 10, view: 64, pos: [32, 42],
     maxSpacing: 2, shadowSlice: 0, sheetScale: 3, build: buildRock, paintLabel: "Stone", solid: 7,
     note: "A lumpy boulder.",
@@ -911,6 +917,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.5],
     id: "lantern", name: "Stone lantern", w: 16, h: 16, count: 26, view: 96, pos: [48, 76],
     maxSpacing: 2, shadowSlice: 19, sheetScale: 3, build: buildLantern, paintLabel: "Stone and flame", solid: 5,
     note: "The lamp glows through a window on each side of the fire box.",
@@ -921,6 +928,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [2],
     id: "torii", name: "Torii gate", w: 48, h: 14, count: 40, view: 128, pos: [64, 98],
     maxSpacing: 1.5, shadowSlice: 36, sheetScale: 2, build: buildTorii, paintLabel: "Finish",
     note: "Walked through along y. The posts are 4 px across, centred 14 px left and right of the pivot; no solid is set, so the gate stays open.",
@@ -931,6 +939,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [2],
     id: "shrine", name: "Shrine", w: 44, h: 44, count: 33, view: 160, pos: [80, 112],
     maxSpacing: 1.5, shadowSlice: 16, sheetScale: 2, build: buildShrine, paintLabel: "Timber and roof", solid: [14, 14],
     note: "The door faces the bottom edge of each slice.",
@@ -941,6 +950,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.5],
     id: "fence", name: "Fence", w: 32, h: 8, count: 12, view: 64, pos: [32, 46],
     maxSpacing: 2, shadowSlice: 4, sheetScale: 3, build: buildFence, paintLabel: "Wood", solid: [16, 2],
     note: "One 32 px section; sections join end to end along x.",
@@ -951,6 +961,7 @@ var OBJECTS = [
     ]
   },
   {
+    sizes: [1.5],
     id: "banner", name: "Banner", w: 24, h: 8, count: 42, view: 128, pos: [64, 104],
     maxSpacing: 1.5, shadowSlice: 20, sheetScale: 3, build: buildBanner, paintLabel: "Colours", sway: 0.6, solid: 2,
     note: "The pole stands on the pivot; the cloth hangs to its right.",

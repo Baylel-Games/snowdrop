@@ -56,8 +56,10 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
     let meadow = Meadow { yard: [1200.0, 760.0], yard_r: 160.0, swing: 150.0, swing_len: 1250.0, half: 13.0 };
     let yard = meadow.yard;
     let mut objects: Vec<Object> = Vec::new();
-    let thing = |def: usize, paint: usize, pos: [f32; 2], turn: f32, scale: f32| Object {
-        def,
+    // `size`: how big it should be next to the object as drawn. It is not stretched: the nearest of the sizes the
+    // exporter redrew it at is used, so its pixels are the size of everybody else's.
+    let thing = |def: usize, paint: usize, pos: [f32; 2], turn: f32, size: f32| Object {
+        def: assets.sized(def, size),
         paint: paint % assets.defs[def].paints.len(),
         pos,
         turn,
@@ -67,11 +69,11 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
         sway: None,
         flash: 0.0,
         solid: None,
-        scale,
+        scale: 1.0,
     };
 
     // The shrine and what stands round it. The characters are 30 px tall, the buildings were drawn small, so
-    // the big things are drawn at twice their size and the furniture at one and a half.
+    // the big things are used at twice their size and the furniture at one and a half.
     objects.push(thing(shrine, 0, [yard[0], yard[1] - 84.0], 0.0, 2.0));
     let gate = [yard[0], yard[1] + meadow.yard_r + 120.0];
     objects.push(thing(torii, 0, gate, 0.0, 2.0));
@@ -132,7 +134,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
         }
     }
     for m in &mut maples {
-        m.1 = objects[m.0].scale;
+        m.1 = assets.defs[objects[m.0].def].size;
     }
     // The wood round the field: two ragged rows of big trees inside the world's edge, close enough that their
     // crowns join. The path leaves through a gap in the south side, closed by a fence.

@@ -43,6 +43,11 @@ struct ObjectJson {
     fps: f32,
     rate: f32,
     bob: Option<Vec<f32>>,
+    /// Optional: the object this one is a redrawn size of, and how many times its size.
+    #[serde(default)]
+    of: Option<String>,
+    #[serde(default)]
+    size: Option<f32>,
     /// Optional: how much the object bends in the wind, 0..1.
     #[serde(default)]
     sway: f32,
@@ -143,6 +148,10 @@ pub struct Paint {
 
 pub struct ObjectDef {
     pub id: String,
+    /// The object this is a size of: its own id unless the exporter redrew it from another (`maple@2` is of `maple`).
+    pub of: String,
+    /// How many times the size of `of` it is drawn: 1 for an object as its page gives it.
+    pub size: f32,
     pub w: u32,
     pub h: u32,
     pub count: u32,
@@ -221,6 +230,21 @@ pub struct Assets {
 impl Assets {
     pub fn def(&self, id: &str) -> Option<usize> {
         self.defs.iter().position(|d| d.id == id)
+    }
+
+    /// The object `def` at about `want` times its drawn size: whichever of the sizes the exporter redrew it at
+    /// (itself among them) is nearest. Drawing that one at `Object::scale` 1 keeps every pixel on screen one size,
+    /// which scaling an object when it is drawn does not.
+    pub fn sized(&self, def: usize, want: f32) -> usize {
+        let of = &self.defs[def].of;
+        let mut best = (def, f32::MAX);
+        for (n, d) in self.defs.iter().enumerate().filter(|(_, d)| &d.of == of) {
+            let off = (d.size - want).abs();
+            if off < best.1 {
+                best = (n, off);
+            }
+        }
+        best.0
     }
 }
 
@@ -357,6 +381,8 @@ pub fn load(dir: &Path, sprites: Option<&Path>) -> Result<Assets, String> {
         }
         let top = o.parts.iter().map(|p| (p.z + p.count as i32 + 1).max(0) as u32).max().unwrap_or(0).max(o.count);
         defs.push(ObjectDef {
+            of: o.of.unwrap_or_else(|| o.id.clone()),
+            size: o.size.filter(|s| *s > 0.0 && s.is_finite()).unwrap_or(1.0),
             id: o.id,
             w: o.w,
             h: o.h,
