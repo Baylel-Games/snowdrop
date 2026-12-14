@@ -7,7 +7,8 @@ use crate::pad::Pads;
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::scene::{Camera, Options, Scene};
 use crate::sprites;
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Instant};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, WindowEvent},
@@ -49,6 +50,7 @@ pub const OPTIONS: &str = "\
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
   --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
+  --pack FILE       write the assets folder and levels/ into one file for a browser build (see tools/build-web.ps1)
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
   --no-shake        --bench: keep the camera steady when a hit lands
@@ -104,9 +106,16 @@ pub struct Args {
     /// `--level FILE` and `--save-level FILE`: what they mean is the program's business.
     pub level: Option<PathBuf>,
     pub save_level: Option<PathBuf>,
+    /// `--pack FILE`: write the assets and levels/ into one pack for a browser build, and stop.
+    pub pack: Option<PathBuf>,
 }
 
 pub fn parse_args(help: &str) -> Result<Args, String> {
+    parse(std::env::args().skip(1), help)
+}
+
+/// The same from any list of arguments.
+pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
     let mut a = Args {
         bench: false,
         compare: false,
@@ -137,8 +146,9 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
         assets: PathBuf::from("assets"),
         level: None,
         save_level: None,
+        pack: None,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = list;
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
@@ -172,6 +182,7 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
             }
             "--sprites" => a.sprites = Some(PathBuf::from(value("--sprites")?)),
             "--assets" => a.assets = PathBuf::from(value("--assets")?),
+            "--pack" => a.pack = Some(PathBuf::from(value("--pack")?)),
             "--level" => a.level = Some(PathBuf::from(value("--level")?)),
             "--save-level" => a.save_level = Some(PathBuf::from(value("--save-level")?)),
             "--size" => {
@@ -560,6 +571,15 @@ struct Demo {
     gpu_ms: f32,
 }
 
+/// A window and the GPU that draws into it.
+struct Gpu {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
 struct App<'a> {
     title: String,
     args: Args,
@@ -567,24 +587,42 @@ struct App<'a> {
     make: Make<'a>,
     demo: Option<Demo>,
     error: Option<String>,
+    /// A browser hands over its GPU later, not at once: it is put here when it comes.
+    #[cfg(target_arch = "wasm32")]
+    waiting: std::rc::Rc<std::cell::RefCell<Option<Result<Gpu, String>>>>,
 }
 
 impl App<'_> {
-    fn open(&self, event_loop: &ActiveEventLoop) -> Result<Demo, String> {
-        let attrs = Window::default_attributes()
-            .with_title(&self.title)
-            .with_inner_size(winit::dpi::PhysicalSize::new(1600, 900))
-            .with_visible(!self.args.hidden);
+    fn window(&self, event_loop: &ActiveEventLoop) -> Result<(Arc<Window>, wgpu::Instance, wgpu::Surface<'static>), String> {
+        let attrs = Window::default_attributes().with_title(&self.title);
+        #[cfg(not(target_arch = "wasm32"))]
+        let attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(1600, 900)).with_visible(!self.args.hidden);
+        // in a browser the window is the page's canvas called "game"; the page gives it its size
+        #[cfg(target_arch = "wasm32")]
+        let attrs = {
+            use wasm_bindgen::JsCast;
+            use winit::platform::web::WindowAttributesExtWebSys;
+            let canvas = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("game"))
+                .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+                .ok_or("the page has no canvas called game")?;
+            attrs.with_canvas(Some(canvas))
+        };
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let (adapter, device, queue) = pollster::block_on(render::open_gpu(&instance, Some(&surface)))?;
+        Ok((window, instance, surface))
+    }
+
+    fn open(&self, gpu: Gpu) -> Result<Demo, String> {
+        let Gpu { window, surface, adapter, device, queue } = gpu;
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the adapter cannot draw to this window")?;
         // slice colours are stored as plain bytes, so the window must not apply a second gamma curve
         let formats = surface.get_capabilities(&adapter).formats;
         config.format = formats.iter().copied().find(|f| f.remove_srgb_suffix() == *f).unwrap_or(config.format);
-        config.present_mode = if self.args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        config.present_mode = if self.args.vsync || cfg!(target_arch = "wasm32") { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         surface.configure(&device, &config);
         let info = adapter.get_info();
         println!("adapter: {} ({:?}), window format {:?}", info.name, info.backend, config.format);
@@ -735,9 +773,14 @@ impl Demo {
 }
 
 impl ApplicationHandler for App<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.demo.is_none() {
-            match self.open(event_loop) {
+            let opened = self.window(event_loop).and_then(|(window, instance, surface)| {
+                let (adapter, device, queue) = pollster::block_on(render::open_gpu(&instance, Some(&surface)))?;
+                self.open(Gpu { window, surface, adapter, device, queue })
+            });
+            match opened {
                 Ok(d) => self.demo = Some(d),
                 Err(e) => {
                     self.error = Some(e);
@@ -747,7 +790,54 @@ impl ApplicationHandler for App<'_> {
         }
     }
 
+    /// In a browser the GPU is asked for and the page goes on; when it has come the window is asked to draw, and
+    /// from then on every drawn frame asks for the next.
+    #[cfg(target_arch = "wasm32")]
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.demo.is_some() || self.error.is_some() {
+            return;
+        }
+        match self.window(event_loop) {
+            Ok((window, instance, surface)) => {
+                let waiting = self.waiting.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let gpu = render::open_gpu(&instance, Some(&surface)).await;
+                    let again = window.clone();
+                    *waiting.borrow_mut() = Some(gpu.map(|(adapter, device, queue)| Gpu { window, surface, adapter, device, queue }));
+                    again.request_redraw();
+                });
+            }
+            Err(e) => {
+                say(&e);
+                self.error = Some(e);
+            }
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if let Some(gpu) = self.waiting.borrow_mut().take() {
+                match gpu.and_then(|gpu| self.open(gpu)) {
+                    Ok(d) => self.demo = Some(d),
+                    Err(e) => {
+                        say(&e);
+                        self.error = Some(e);
+                    }
+                }
+            }
+            if let Some(demo) = &mut self.demo {
+                // the page may have given the canvas another size
+                let size = demo.window.inner_size();
+                if size.width > 0 && size.height > 0 && (size.width, size.height) != (demo.config.width, demo.config.height) {
+                    (demo.config.width, demo.config.height) = (size.width, size.height);
+                    demo.surface.configure(&demo.renderer.device, &demo.config);
+                }
+                demo.frame(&self.title, &self.assets, &self.args, self.make);
+                demo.window.request_redraw();
+            }
+            return;
+        }
         let Some(demo) = &mut self.demo else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -795,6 +885,7 @@ impl ApplicationHandler for App<'_> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if event_loop.exiting() {
             return;
@@ -823,6 +914,11 @@ impl ApplicationHandler for App<'_> {
 /// - `make`: builds the scene.
 pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
     let args = parse_args(help)?;
+    if let Some(to) = &args.pack {
+        let n = crate::files::write_pack(&[&args.assets, std::path::Path::new("levels")], to)?;
+        println!("{n} files packed into {}", to.display());
+        return Ok(());
+    }
     let mut sprite_dir = args.sprites.clone();
     if needs_sprites(&args) && sprite_dir.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
         let dir = PathBuf::from("out/sprites");
@@ -839,9 +935,56 @@ pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make:
     }
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { title: title.to_string(), args, assets, make, demo: None, error: None };
-    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
-    app.error.map_or(Ok(()), Err)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = App { title: title.to_string(), args, assets, make, demo: None, error: None };
+        event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+        app.error.map_or(Ok(()), Err)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (event_loop, assets, make, title);
+        Err("in a browser, start with app::web".to_string())
+    }
+}
+
+/// Says what went wrong where a browser shows it: in the console, and in the page's element called "status".
+#[cfg(target_arch = "wasm32")]
+fn say(text: &str) {
+    web_sys::console::error_1(&text.into());
+    if let Some(e) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) {
+        e.set_text_content(Some(text));
+    }
+}
+
+/// Runs the program in a browser page, in its canvas called "game". `pack` holds the assets and levels
+/// (`--pack` writes one). What follows the page's address is read as arguments: `?day=0.5&rain=1` is
+/// `--day 0.5 --rain 1`.
+#[cfg(target_arch = "wasm32")]
+pub fn web(title: &str, pack: &[u8], make: Make<'static>) {
+    console_error_panic_hook::set_once();
+    let start = || -> Result<(), String> {
+        crate::files::mount(pack)?;
+        let query = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+        let mut list = Vec::new();
+        for pair in query.trim_start_matches('?').split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            list.push(format!("--{key}"));
+            if !value.is_empty() {
+                list.push(value.to_string());
+            }
+        }
+        let args = parse(list.into_iter(), "")?;
+        let assets = assets::load(&args.assets, None)?;
+        let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+        let app = App { title: title.to_string(), args, assets, make, demo: None, error: None, waiting: Default::default() };
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+        Ok(())
+    };
+    if let Err(e) = start() {
+        say(&e);
+    }
 }
 
 /// `run`, then exits: with code 1 and the error printed if there was one.

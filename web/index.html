@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>field</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101216; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; image-rendering: pixelated; }
+  #status { position: fixed; left: 12px; bottom: 10px; color: #c8ccd4; font: 13px/1.4 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0"></canvas>
+<div id="status">loading</div>
+<script type="module">
+  // built by tools/build-web.ps1; needs a browser with WebGPU, and must be served over http (not opened as a file)
+  import init from "./pkg/field.js";
+  const status = document.getElementById("status");
+  const game = document.getElementById("game");
+  if (!navigator.gpu) {
+    status.textContent = "This browser has no WebGPU.";
+  } else {
+    addEventListener("click", () => game.focus());
+    init().then(() => {
+      if (status.textContent === "loading") status.textContent = "WASD run, J or click to strike, Space to dash, R to start again";
+      game.focus();
+    }).catch((e) => {
+      // winit leaves its start by throwing on purpose; anything else is a real error
+      if (!String(e).includes("Using exceptions for control flow")) status.textContent = String(e);
+      else { status.textContent = "WASD run, J or click to strike, Space to dash, R to start again"; game.focus(); }
+    });
+  }
+</script>
+</body>
+</html>

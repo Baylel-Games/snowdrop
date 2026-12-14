@@ -142,7 +142,7 @@ impl Level {
     }
 
     pub fn load(path: &Path) -> Result<Level, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = crate::files::read_text(path)?;
         Level::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 

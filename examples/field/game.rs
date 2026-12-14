@@ -14,7 +14,7 @@ use sprite_stack_engine::assets::Assets;
 use sprite_stack_engine::collide::{self, overlap, Arc, Circle, World};
 use sprite_stack_engine::effects::Burst;
 use crate::arena::Arena;
-use sprite_stack_engine::scene::{facing, Pusher, Scene, Sprite};
+use sprite_stack_engine::scene::{facing, Motion, Object, Pusher, Scene, Sprite};
 
 /// Seconds in one step of the game.
 pub const TICK: f32 = 1.0 / 120.0;
@@ -159,6 +159,8 @@ impl Brain {
 }
 
 pub struct Actor {
+    /// Drawn as a sprite stack: its object in the scene, the object for each state, and each one's frames and fps.
+    pub body: Option<(usize, [usize; 6], [(usize, f32); 6])>,
     pub pos: V,
     /// Px a second.
     pub vel: V,
@@ -321,8 +323,26 @@ impl Game {
         let anims = [pick(&["idle"]), pick(&["run", "idle"]), pick(&["slash", "idle"]), pick(&["dash", "run", "idle"]), pick(&["hurt", "idle"]), pick(&["die", "hurt", "idle"])];
         let height = sheet.height.max(8.0);
         let pos = self.world.push_out(pos, kind.radius, [0.0, height]);
-        scene.sprites.push(Sprite::new(sheet_index, anims[0], pos, 0.0));
+        // A fighter is drawn as a sprite stack if the assets have its stacks (`swordsman-idle`, `-run`, `-slash`,
+        // `-dash`, `-hurt`, `-die`: one object per animation, a missing one falls back like the anims), and as
+        // its flat sprite otherwise. The flat sheet still gives the swing its length and the body its height.
+        let stack = |names: &[&str]| names.iter().find_map(|n| assets.def(&format!("{}-{n}", kind.sheet)));
+        let body = stack(&["idle"]).map(|idle| {
+            let or = |names: &[&str]| stack(names).unwrap_or(idle);
+            let defs = [idle, or(&["run"]), or(&["slash"]), or(&["dash", "run"]), or(&["hurt"]), or(&["die", "hurt"])];
+            scene.objects.push(Object { def: idle, paint: 0, pos, turn: 0.0, alt: 0.0, phase: 0.0, motion: Motion::Free, sway: None, flash: 0.0, solid: None, scale: 1.0 });
+            // frames and frames a second of each, to stop the ones that play once on their last frame
+            let lens = defs.map(|d| (assets.defs[d].paints[0].frames.len(), assets.defs[d].fps.max(0.01)));
+            (scene.objects.len() - 1, defs, lens)
+        });
+        let sprite = if body.is_some() {
+            usize::MAX
+        } else {
+            scene.sprites.push(Sprite::new(sheet_index, anims[0], pos, 0.0));
+            scene.sprites.len() - 1
+        };
         self.actors.push(Actor {
+            body,
             pos,
             vel: [0.0, 0.0],
             facing: [0.0, 1.0],
@@ -333,7 +353,7 @@ impl Game {
             team,
             kind: *kind,
             brain,
-            sprite: scene.sprites.len() - 1,
+            sprite,
             anims,
             slash_secs: sheet.anims[anims[2]].secs().clamp(kind.windup + 0.1, 0.8),
             height,
@@ -679,7 +699,23 @@ impl Game {
                 scene.pushers.push(Pusher { pos: a.pos, radius: PUSH_RADIUS, strength: PUSH_STRENGTH });
             }
         }
+        let now = scene.time;
         for a in &self.actors {
+            // the sword is held back through an enemy's warning, then the swing plays; during the warning it glints
+            let time = if a.state == State::Slash { (a.state_time - a.kind.hold).max(0.0) } else { a.state_time };
+            let tell = if a.state == State::Slash && a.state_time < a.kind.hold { 0.35 } else { 0.0 };
+            if let Some((index, defs, lens)) = a.body {
+                let Some(o) = scene.objects.get_mut(index) else { continue };
+                let def = lens[a.state as usize];
+                o.def = defs[a.state as usize];
+                o.pos = a.pos;
+                o.turn = facing(a.facing);
+                // standing and running go round and round; everything else plays once and stays on its last frame
+                let shown = if matches!(a.state, State::Idle | State::Run) { time } else { time.min((def.0 as f32 - 0.5) / def.1) };
+                o.phase = shown - now;
+                o.flash = a.flash.max(tell);
+                continue;
+            }
             let Some(s) = scene.sprites.get_mut(a.sprite) else { continue };
             s.pos = a.pos;
             s.turn = facing(a.facing);

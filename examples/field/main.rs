@@ -21,6 +21,7 @@ use sprite_stack_engine::scene::Scene;
 /// The level the field plays unless told otherwise.
 const LEVEL: &str = "levels/field.json";
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const HELP: &str = "\
 field [options]
 
@@ -110,7 +111,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
                 field::to_level(&scene, &stage, assets).save(out)?;
                 println!("level written to {}", out.display());
                 (scene, stage)
-            } else if args.level.is_some() || file.is_file() {
+            } else if args.level.is_some() || sprite_stack_engine::files::is_file(&file) {
                 field::from_level(&Level::load(&file)?, assets)?
             } else {
                 field::build(assets, 7)?
@@ -129,7 +130,14 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let help = format!("{HELP}{}", app::OPTIONS);
     app::main("field", &help, &|_| true, &make);
+}
+
+/// In a browser: the assets and the level come in one pack, which tools/build-web.ps1 writes before it builds this.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    app::web("field", include_bytes!("../../web/field.pack"), &make);
 }

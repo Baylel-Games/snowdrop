@@ -153,13 +153,13 @@ impl SpriteSet {
 /// `"sprites/x.png"`, relative to the assets folder), then inside `dir` by its bare name.
 pub fn load(dir: &Path) -> Result<SpriteSet, String> {
     let path = dir.join("sprites.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = crate::files::read_text(&path)?;
     let json: SpritesJson = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut pictures = Vec::new();
     for s in &json.sheets {
         let beside = dir.parent().unwrap_or(Path::new("")).join(&s.file);
         let inside = dir.join(Path::new(&s.file).file_name().unwrap_or_default());
-        let (px, w, h) = read_png(if beside.is_file() { &beside } else { &inside })?;
+        let (px, w, h) = read_png(if crate::files::is_file(&beside) { &beside } else { &inside })?;
         let bad = |why: String| Err(format!("sprite sheet {}: {why}", s.id));
         if s.frame_w == 0 || s.frame_h == 0 || s.frame_w > 1024 || s.frame_h > 1024 {
             return bad(format!("cells of {} x {} px", s.frame_w, s.frame_h));

@@ -133,7 +133,8 @@ pub async fn open_gpu(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<
         })
         .await
         .map_err(|e| format!("no graphics adapter: {e}"))?;
-    let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+    // pass timing is read back by waiting on the GPU, which a browser does not allow
+    let features = if cfg!(target_arch = "wasm32") { wgpu::Features::empty() } else { adapter.features() & wgpu::Features::TIMESTAMP_QUERY };
     let limits = wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..Default::default() };
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor { label: None, required_features: features, required_limits: limits, ..Default::default() })
@@ -258,7 +259,7 @@ fn stamps(timing: &Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>, slot: u
 
 impl Renderer {
     pub fn new(
-        adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
+        _adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
     ) -> Result<Self, String> {
         let max_size = device.limits().max_texture_dimension_2d;
         if assets.atlas_h > max_size {
@@ -434,7 +435,7 @@ impl Renderer {
         let samplers = [sampler(wgpu::FilterMode::Nearest), sampler(wgpu::FilterMode::Linear)];
         let capacity = 1 << 16;
         let instances = Self::instance_buffer(&device, capacity);
-        let timing = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
+        let timing = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
             let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: PASSES as u32 * 2 });
             let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: PASSES as u64 * 16, usage, mapped_at_creation: false });
             (set, buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ))

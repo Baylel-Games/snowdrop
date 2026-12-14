@@ -8,7 +8,8 @@
 
 use crate::sprites::{self, SpriteSet};
 use serde::Deserialize;
-use std::{fs::File, io::BufReader, path::Path};
+use crate::files;
+use std::{io::Cursor, path::Path};
 
 pub const ATLAS_W: u32 = 4096;
 pub const MAX_BLINKS: usize = 64;
@@ -249,8 +250,7 @@ impl Assets {
 }
 
 pub fn read_png(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut reader = png::Decoder::new(BufReader::new(file)).read_info().map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = png::Decoder::new(Cursor::new(files::read(path)?)).read_info().map_err(|e| format!("{}: {e}", path.display()))?;
     let (w, h) = (reader.info().width, reader.info().height);
     if reader.info().color_type != png::ColorType::Rgba || reader.info().bit_depth != png::BitDepth::Eight {
         return Err(format!("{}: expected an 8-bit RGBA sheet", path.display()));
@@ -342,8 +342,8 @@ fn pack_sheet(
 /// Loads the objects from `dir` and the flat sprites from `sprites` (a folder holding a `sprites.json`), or from
 /// `dir/sprites` if that exists when no folder is named. No sprites is not an error.
 pub fn load(dir: &Path, sprites: Option<&Path>) -> Result<Assets, String> {
-    let text = std::fs::read_to_string(dir.join("objects.json"))
-        .map_err(|e| format!("{}: {e}. The assets folder is rebuilt with tools/export.js and tools/make-sprites.js: see the README.", dir.join("objects.json").display()))?;
+    let text = files::read_text(&dir.join("objects.json"))
+        .map_err(|e| format!("{e}. The assets folder is rebuilt with tools/export.js and tools/make-sprites.js: see the README."))?;
     let manifest: ManifestJson = serde_json::from_str(&text).map_err(|e| format!("objects.json: {e}"))?;
     let mut packer = Packer { data: Vec::new(), x: 0, y: 0, row: 0 };
     let mut blinks = Vec::new();
@@ -419,7 +419,7 @@ pub fn load(dir: &Path, sprites: Option<&Path>) -> Result<Assets, String> {
     packer.data.resize((atlas_h * ATLAS_W * 4) as usize, 0);
     let sprites = match sprites {
         Some(folder) => sprites::load(folder)?,
-        None if dir.join("sprites/sprites.json").is_file() => sprites::load(&dir.join("sprites"))?,
+        None if files::is_file(&dir.join("sprites/sprites.json")) => sprites::load(&dir.join("sprites"))?,
         None => SpriteSet::empty(),
     };
     Ok(Assets { defs, refs: manifest.refs, background: manifest.background, atlas: packer.data, atlas_h, blinks, slice_count, sprites })
