@@ -57,6 +57,21 @@ cargo run --release --example field -- --bench --scene fight-test   # a scripted
 numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
 stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
 
+## The drive
+
+`cargo run --release --example drive`: a coast road at sunset, seen from 14 degrees above the ground, which is
+almost a side view. The road has no end; left/right brake and speed up, up/down change lane, the sun sets over
+150 seconds and comes back (`--day X` holds it, 0 high to 0.99 night).
+
+![the drive at sunset](docs/drive-sunset.png)
+![the drive at night](docs/drive-night.png)
+
+The sky, striped sun, far hills, sea, road and neon grid are one ground kind in the light shader (`Scene::coast`);
+`Scene::grade` gives the picture its colours in place of the time of day. The car, palms, lamps, signs, bust
+and rail are in `art/drive-objects.html`. It has been seen in still pictures only: nobody has watched it move.
+Cars do not collide (the car is only held behind one in its lane), the sky assumes a camera that does not turn,
+and the lamps throw little light on the dark road.
+
 ## Levels, weather, gamepad, browser
 
 - **Levels are files.** `src/level.rs` saves and loads a scene as JSON: every still object (id, place, turn,
