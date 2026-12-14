@@ -50,7 +50,7 @@ pub const OPTIONS: &str = "\
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
   --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
-  --pack FILE       write the assets folder and levels/ into one file for a browser build (see tools/build-web.ps1)
+  --pack FILE       write the assets and levels/ into one file for a browser build (see tools/build-web.js)
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
   --no-shake        --bench: keep the camera steady when a hit lands
@@ -915,7 +915,7 @@ impl ApplicationHandler for App<'_> {
 pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
     let args = parse_args(help)?;
     if let Some(to) = &args.pack {
-        let n = crate::files::write_pack(&[&args.assets, std::path::Path::new("levels")], to)?;
+        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), &args.assets.join("sprites"), std::path::Path::new("levels")], to)?;
         println!("{n} files packed into {}", to.display());
         return Ok(());
     }

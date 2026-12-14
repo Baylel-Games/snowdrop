@@ -57,6 +57,33 @@ cargo run --release --example field -- --bench --scene fight-test   # a scripted
 numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
 stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
 
+## Levels, weather, gamepad, browser
+
+- **Levels are files.** `src/level.rs` saves and loads a scene as JSON: every still object (id, place, turn,
+  paint), the ground, wind, time of day, lights, weather, named marks (where the player and the bandits start, a
+  route) and walls. The field plays `levels/field.json`; `--level FILE` plays another, `--save-level FILE`
+  plants the field by rule (`examples/field/field.rs`) and writes it. Edit the file, run again. There is no
+  in-window editor.
+- **Time of day.** `Scene::day` (0 midnight, 0.5 noon) colours the picture, and `Scene::lights` give back the
+  painted colours round them by night, on the ground and on whoever walks in. The field starts at sunset and a
+  day takes six minutes; `--day T` holds a time, N in a window runs it forward.
+- **Water and weather.** A meadow can have a stream (the field's path fords one; it does not slow anybody).
+  `--rain X` and `--fog X` (0 to 1), or B in a window, go through clear, rain, fog and both.
+- **Fighters are sprite stacks.** `art/characters.html` draws the swordsman and the bandit as stacks, one object
+  per animation; the game uses them when the assets have them and the flat sprites otherwise.
+- **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger
+  strikes, B or a bumper dashes, Start starts again. Written without a pad to hand: untested.
+- **Browser (WebGPU).** `node tools/build-web.js` then `node tools/serve-web.js` and open
+  http://localhost:8080. Setup once: `rustup target add wasm32-unknown-unknown` and `cargo install
+  wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. Assets and levels travel in one pack
+  (`src/files.rs`). `?day=0&rain=1` after the address sets flags. Seen running in one Chromium browser.
+- **Object grid.** Still objects are kept in 96 px squares, so a frame looks only at the squares in view. The
+  picture is identical; on the field it makes no measurable difference, since nearly all the time there goes to
+  writing 120,000 slices. Larger worlds have not been timed.
+
+![night at the shrine](docs/field-night.png)
+![rain and fog at dawn](docs/field-rain.png)
+
 ## The field
 
 - **Scenery** (`art/field-objects.html`, drawn with the skill): grass, pampas, maple, pine, rock, stone lantern,
@@ -120,8 +147,8 @@ The field, 34,527 objects, with the stand-in player walking and fighting:
 
 | Picture | Objects in view | Slices drawn | Frame | GPU part |
 | --- | --- | --- | --- | --- |
-| 960 x 540 | 6,500 | 121,000 | 1.8 ms | 0.14 ms |
-| 1920 x 1080 | 25,500 | 478,000 | 6.3 ms | 0.45 ms |
+| 960 x 540 | 6,400 | 118,000 | 2.0 ms | 0.14 ms |
+| 1920 x 1080 | 25,500 | 478,000 | 6.7 ms | 0.45 ms |
 
 The field's camera looks down from 30 degrees, which shows twice as much ground as the city's view and draws a
 layer for every px of height (at the city's tilt the same walk takes 1.0 ms). Most of the field's frame is the CPU walking all 34,500 objects to find the ones in view and writing their slices;
@@ -153,8 +180,14 @@ has no wind).
   red of blood.
 - The walls at the edge of the field are not drawn: what stops the player is the line where the belt of trees begins.
   Seen whole (a picture far larger than the game's) the planting still ends on a straight line at the world's edge.
-- Bent grass only shifts sideways and sinks; shadows do not follow the bend exactly.
-- Only tested on one machine (Windows, Vulkan). Nothing here is known to work in a browser yet, though `wgpu` can target one.
+- Bent grass only shifts sideways and sinks; a shadow follows a quarter of its object's bend, not all of it.
+- Only tested on one machine (Windows, Vulkan), and the browser build in one browser, for a few seconds.
+- The stacked fighters have not been watched in motion. Their sword is shorter than the flat sprites', the dash
+  pose reads weakly from the front, the slash has a streak baked in under the game's own arc, and the dead no
+  longer go dark.
+- Rain and fog are drawn over the picture only: nothing gets wet, grass does not react, lights do not cut the fog.
+  The stream is paint on the ground: no splashes, no slowing, no bridge.
+- Lights are limited to the 16 nearest the camera and cast no shadows.
 - The slice list is rebuilt for every object in view every frame. Objects that did not move could keep theirs.
 - Drawing the top slice first was meant to let the GPU skip hidden pixels; it made no measurable difference.
 - Shadows fall on the ground only, not on roofs. Objects that overlap in the world cut into each other.

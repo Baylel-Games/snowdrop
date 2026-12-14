@@ -136,7 +136,7 @@ fn main() {
     app::main("field", &help, &|_| true, &make);
 }
 
-/// In a browser: the assets and the level come in one pack, which tools/build-web.ps1 writes before it builds this.
+/// In a browser: the assets and the level come in one pack, which tools/build-web.js writes before it builds this.
 #[cfg(target_arch = "wasm32")]
 fn main() {
     app::web("field", include_bytes!("../../web/field.pack"), &make);
