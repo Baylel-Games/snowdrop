@@ -128,12 +128,23 @@ pub struct Shake {
     pub decay: f32,
     /// This frame's offset in whole px: put it in `Camera::shake`.
     pub offset: [f32; 2],
+    /// The scene's clock at the last update.
+    time: f32,
 }
 
 impl Shake {
     /// Shakes by up to `px` pixels. A smaller kick during a bigger shake changes nothing.
     pub fn kick(&mut self, px: f32) {
-        self.amount = self.amount.max(px);
+        if px > self.amount {
+            // the offset too, at once: the frame that shows the hit is the one that should jump furthest
+            self.amount = px;
+            self.wobble();
+        }
+    }
+
+    fn wobble(&mut self) {
+        // two sines that never line up: jumps about without needing a random number
+        self.offset = [round(self.amount * (self.time * 83.0).sin()), round(self.amount * (self.time * 97.0 + 1.3).sin())];
     }
 
     fn update(&mut self, time: f32, dt: f32) {
@@ -141,8 +152,8 @@ impl Shake {
         if self.amount < 0.5 {
             self.amount = 0.0;
         }
-        // two sines that never line up: jumps about without needing a random number
-        self.offset = [round(self.amount * (time * 83.0).sin()), round(self.amount * (time * 97.0 + 1.3).sin())];
+        self.time = time;
+        self.wobble();
     }
 }
 
@@ -290,7 +301,7 @@ impl Scene {
             pusher_object: None,
             sprites: Vec::new(),
             effects,
-            shake: Shake { amount: 0.0, decay: 9.0, offset: [0.0, 0.0] },
+            shake: Shake { amount: 0.0, decay: 9.0, offset: [0.0, 0.0], time: 0.0 },
             focus: [world[0] * 0.5, world[1] * 0.5],
             show: None,
         }
@@ -548,7 +559,11 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
     let sway = o.sway.unwrap_or(def.sway).clamp(0.0, 1.0);
     let span = ((def.top as f32 - 1.0) * opts.spacing * scale).max(1.0);
     // `up` is how far above the ground the slice is drawn, in px
-    let bend = |up: f32| if sway > 0.0 { sway * up * up / span } else { 0.0 };
+    // What is drawn to bend a lot and can be walked through (grass, pampas) is also trodden down by pushers. The
+    // shader is told by a negative bend, which is why even the lowest slice gets a little: it is darkened in the
+    // hollow too.
+    let trodden = sway > 0.0 && def.sway > 0.5 && o.solid.is_none() && def.solid.is_none();
+    let bend = |up: f32| if trodden { -(sway * up * up / span).max(1e-3) } else if sway > 0.0 { sway * up * up / span } else { 0.0 };
 
     let mut live: [Option<Live>; 8] = Default::default();
     let mut top = def.count as i32;
@@ -850,7 +865,8 @@ impl Scene {
                 let rx = (sheet.shadow * s.scale * (1.0 - alt / 200.0).max(0.5)).max(1.0);
                 solid.push(SpriteInstance {
                     anchor: s.pos,
-                    lss: [2.0 + round(alt * SHADOW_SLOPE), 1.0, 0.0, 0.0],
+                    // slid toward the lower right as far as the shadows of the things about it, so it shows beside the feet
+                    lss: [4.0 + round(alt * SHADOW_SLOPE), 1.0, 0.0, 0.0],
                     rect: [0; 4],
                     misc: [round(rx) as i16, round(rx * cam.squash * 0.8).max(1.0) as i16, 0, SPRITE_BLOB],
                     tint: [0, 0, 0, 255],
@@ -890,7 +906,7 @@ pub struct Arena {
 }
 
 impl Scene {
-    /// A small arena on bare ground for `game::Game`: something solid to run into north of the player (a shrine
+    /// A small arena on the meadow's painted ground for `game::Game`: something solid to run into north of the player (a shrine
     /// if there is one, otherwise an apartment), open ground east of it for the fight, and round that whatever
     /// field objects exist: a fence, rocks, trees, a lantern, banners, and grass and pampas to wade through.
     /// With none of those (the city's objects only) it gets parked cars and apartments instead. Objects whose art
@@ -948,8 +964,14 @@ impl Scene {
         for j in 0..20 {
             for i in 0..45 {
                 let at = [-212.0 + (i as f32 + rng.f() * 0.8) * 10.0, -30.0 + (j as f32 + rng.f() * 0.8) * 9.0];
-                let turn = rng.f() * 2.0 * PI;
-                put(&mut objects, &mut rng, "grass", at, turn, false);
+                let (turn, size) = (rng.f() * 2.0 * PI, rng.f());
+                if put(&mut objects, &mut rng, "grass", at, turn, false) {
+                    // as the field plants it: one colour to a patch, not one to a tuft, and no two tufts one size
+                    let o = objects.last_mut().unwrap();
+                    let tone = vnoise([at[0] + 500.0, at[1] + 500.0], 90.0) + (size - 0.5) * 0.2;
+                    o.paint = (if tone > 0.6 { 1 } else if tone < 0.4 { 2 } else { 0 }) % assets.defs[o.def].paints.len();
+                    o.scale = 1.1 + size * 0.5;
+                }
             }
         }
         for at in [[-204.0, -58.0], [-196.0, -50.0], [-214.0, -46.0], [214.0, 30.0], [222.0, 40.0], [208.0, 44.0], [-190.0, 150.0], [150.0, 162.0], [160.0, 170.0]] {
@@ -957,6 +979,9 @@ impl Scene {
         }
         let arena = Arena { player: c, dummy: [c[0] + 90.0, c[1] + 30.0], wall: 0 };
         let mut scene = Scene { focus: arena.player, ..Scene::new(objects, world, None, Effects::new(&assets.sprites)) };
+        // the field's painted ground and dusk, with the yard and the path far out of sight: grass is looked at
+        // against the ground it will stand on in the field, not against black
+        scene.meadow = Some(Meadow { yard: [-9000.0, -9000.0], yard_r: 1.0, swing: 0.0, swing_len: 1.0, half: 1.0 });
         scene.update(0.0);
         Ok((scene, arena))
     }

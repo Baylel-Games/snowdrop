@@ -8,11 +8,12 @@ On top of the renderer there is now a first playable scene, the field: a windy m
 walks a path through a torii to a shrine and fights the bandits waiting there. It is a prototype to judge the feel
 by, not a game: one scene, no sound, no menus, no health bar.
 
-![walking through the grass](docs/field-1.png)
+![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)
 
-(Also docs/field-2.png, a slash on the path, and docs/field-4.png, at the shrine. All four are 640 x 360 pictures
-drawn off-screen with a stand-in player at the keys, saved at twice their size.)
+(Also docs/field-2.png, a hit on the path, and docs/field-4.png, at the shrine. All four are 640 x 360 pictures
+drawn off-screen with a stand-in player at the keys, saved at twice their size: frames 215, 352, 968 and 1140 of
+`--bench --scene field`.)
 
 ## Run it
 
@@ -30,7 +31,7 @@ node tools/make-sprites.js                                                      
 ```
 
 `tools/export.js` with no pages exports only the skill's example page (the city's objects), which is not enough for
-the field. `node tools/make-sprites.js out/x --contact` also writes enlarged contact sheets to look at.
+the field. A page may have any file name; a last argument that is not an existing file is the folder to write to. `node tools/make-sprites.js out/x --contact` also writes enlarged contact sheets to look at.
 
 Field keys: WASD or arrows run (as seen on screen), J or the left mouse button slashes, Space or Shift dashes, Q/E turn
 the camera, R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
@@ -49,17 +50,23 @@ cargo run --release -- --help                   # every flag, and the other test
 ```
 
 `--bench --scene field --size 640x360 --frames N --shot f.png --shot-scale 2` saves frame N of that walk; the frame
-numbers of its hits and stops are printed at the end of a run.
+numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
+stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
 
 ## The field
 
 - **Scenery** (`art/field-objects.html`, drawn with the skill): grass, pampas, maple, pine, rock, stone lantern,
-  torii, shrine, fence, banner, three paints each. `src/field.rs` places about 34,000 of them by rule from a seed:
+  torii, shrine, fence, banner, three paints each. `src/field.rs` places about 34,500 of them by rule from a seed:
   grass in drifts with clearings, pampas in clumps, trees by kind, a fenced yard.
+- **The edge**: a belt of trees stands inside the world's edge, with walls (not drawn) along its inner side, 96 px
+  in, and a fence where the path leaves southward. The camera stops where its picture would show past the world's
+  edge; beyond it the ground shader paints only dark.
 - **Ground**: painted by the light shader from the world position (grass floor, bare earth, a path, the yard). The
   same noise is computed in Rust, so tufts are planted where grass is painted.
 - **Wind**: swaying objects are bent by moving their slices sideways by whole pixels, more the higher the slice, with
-  gusts that roll across the field. Fighters push grass aside and press it down.
+  gusts that roll across the field. Fighters push grass aside, and grass and pampas they stand in are trodden down:
+  the slice shader leaves out the upper slices near a fighter (all but the lowest 3 px within 15 px, more further
+  out) and darkens the rest, so a fighter in thick grass stands in a dark hollow and is seen whole.
 - **Scale**: an object can be drawn at any size (`Object::scale`). The buildings and trees were drawn small, so the
   field draws them at about twice their size next to the 30 px characters; their pixels are therefore twice as big
   as the characters' pixels.
@@ -67,7 +74,9 @@ numbers of its hits and stops are printed at the end of a run.
   depth buffer as the slices, so they go behind and in front of things without sorting. Slash arcs, sparks, blood,
   dust and falling petals are CPU particles.
 - **The fight** (`src/game.rs`, `src/collide.rs`): a fixed 120 Hz step; circles and boxes that cannot be walked
-  through; a slash that hits what is in its arc; knockback, hit flash, hit-stop and screen shake.
+  through; a slash that hits what is in its arc; knockback, hit flash, hit-stop and screen shake. Bandits come at the
+  player's side as the picture shows it, not from above or below, where one fighter hides the other. The dead fall
+  to one side and go dark.
 
 ## How it draws
 
@@ -101,14 +110,14 @@ skips them.
 `--compare` against the skill's own renderer, 15 pictures: no pixel differs by more than 2 levels out of 255; 250 of
 904,000 pixels differ at all (rounding in the halo).
 
-The field, 34,057 objects, with the stand-in player walking and fighting:
+The field, 34,527 objects, with the stand-in player walking and fighting:
 
 | Picture | Objects in view | Slices drawn | Frame | GPU part |
 | --- | --- | --- | --- | --- |
-| 960 x 540 | 3,900 | 56,000 | 1.1 ms | 0.18 ms |
-| 1920 x 1080 | 16,900 | 237,000 | 3.7 ms | 0.48 ms |
+| 960 x 540 | 4,000 | 57,000 | 1.2 ms | 0.17 ms |
+| 1920 x 1080 | 16,700 | 238,000 | 3.9 ms | 0.48 ms |
 
-Most of the field's frame is the CPU walking all 34,000 objects to find the ones in view and writing their slices;
+Most of the field's frame is the CPU walking all 34,500 objects to find the ones in view and writing their slices;
 there is no grid to skip the far ones yet. The game step itself takes 0.003 ms.
 
 The `--compare` figures above were for the city's five objects. With the field's ten there are 45 pictures, and
@@ -121,14 +130,19 @@ has no wind).
   its feel (run speed, slash timing, hit-stop, shake, knockback, wind, how dangerous the bandits are) was set from
   still pictures and numbers. The key and mouse mapping was checked by reading the code and by running the window
   hidden, not by pressing keys.
-- The bandits are easy: one that is hit is staggered until the next hit lands, they walk straight at the player
-  with no path-finding, and there are only four. There is no sound, no health bar (the title bar has the number), no
+- The bandits are easy: one that is hit is staggered until the next hit lands (the stand-in player is never hit),
+  they walk straight to their place beside the player with no path-finding, and there are only four. There is no sound, no health bar (the title bar has the number), no
   win or lose screen: dying or R starts the scene again.
-- A character directly behind another, or behind a tree, the torii or the shrine, is hidden; nothing fades or
-  outlines them. Tall grass hides feet and legs.
+- A character directly behind another, or behind a tree, the torii, the shrine or a lantern, is hidden; nothing
+  fades or outlines them. The trodden hollow follows a fighter at once and springs back at once behind them: there
+  is no trail. How it and the wind in thick grass look in motion has not been seen.
 - Characters are lit as one flat height and their pixels are half the size of the scaled scenery's.
 - The slash arc is one picture turned to the facing; it keeps playing during hit-stop. Particles do not collide with
-  objects. Dead bodies lie where they fall and can overlap a lantern.
+  objects. Dead bodies lie where they fall and can overlap a lantern; they leave no blood on the ground. The light
+  that arcs and sparks throw on the ground is faint against the field's bright ground. Fallen maple petals are the
+  red of blood.
+- The walls at the edge of the field are not drawn: what stops the player is the line where the belt of trees begins.
+  Seen whole (a picture far larger than the game's) the planting still ends on a straight line at the world's edge.
 - Bent grass only shifts sideways and sinks; shadows do not follow the bend exactly.
 - Only tested on one machine (Windows, Vulkan). Nothing here is known to work in a browser yet, though `wgpu` can target one.
 - The slice list is rebuilt for every object in view every frame. Objects that did not move could keep theirs.

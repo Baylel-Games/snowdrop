@@ -4,7 +4,7 @@
 //   node tools/export.js [--out DIR] [page1.html page2.html ...]
 //
 // With no page it reads the skill's example page. Several pages are merged into one objects.json, in the order given;
-// an object id may appear only once. (The older form, node tools/export.js viewer.html outDir, still works.)
+// an object id may appear only once. (The older form, node tools/export.js viewer.html [more pages] outDir, still works.)
 //
 // Writes into DIR (default: assets):
 //   objects.json          one entry per object: sizes, paints, parts, animation, and "sway" and "solid" when the page gives them
@@ -24,9 +24,11 @@ for (let i = 2; i < process.argv.length; i++) {
     outDir = process.argv[++i];
     if (!outDir) { console.error("--out needs a folder"); process.exit(2); }
   }
-  else if (/\.html?$/i.test(a)) files.push(a);
-  else if (i === process.argv.length - 1 && files.length === 1 && !a.startsWith("-")) outDir = a;   // the older form: viewer.html outDir
-  else { console.error("usage: node tools/export.js [--out DIR] [page1.html page2.html ...]   (did not understand " + a + ")"); process.exit(2); }
+  else if (a.startsWith("-")) { console.error("usage: node tools/export.js [--out DIR] [page1.html page2.html ...]   (did not understand " + a + ")"); process.exit(2); }
+  // A page is whatever is named, with any extension, as it always was. Only a last argument that is neither called
+  // .html nor an existing file, after at least one page, is the folder to write to (the older form).
+  else if (/\.html?$/i.test(a) || !(i === process.argv.length - 1 && files.length) || (fs.existsSync(a) && fs.statSync(a).isFile())) files.push(a);
+  else outDir = a;
 }
 if (!files.length) files.push(path.join(os.homedir(), ".claude/skills/sprite-stack-object/examples/sprite-stack-viewer.html"));
 const RATE = 120, BG = [26, 31, 39];

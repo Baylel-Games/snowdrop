@@ -319,25 +319,40 @@ pub struct Circle {
 /// Pushes overlapping circles apart, each pair by half the overlap either way. One pass: a crowd pressed together
 /// settles over a few calls. Returns how many pairs were touching.
 pub fn separate(circles: &mut [Circle]) -> usize {
+    // parts circles i and j if they overlap; true if they did
+    fn part(circles: &mut [Circle], i: usize, j: usize) -> bool {
+        if !overlap(circles[i].z, circles[j].z) {
+            return false;
+        }
+        let d = sub(circles[j].pos, circles[i].pos);
+        let (l, both) = (len(d), circles[i].r + circles[j].r);
+        if l >= both {
+            return false;
+        }
+        // two on the very same spot have no direction to part in: give them one that depends on who they are
+        let n = if l > 1e-4 { mul(d, 1.0 / l) } else { [(i as f32 * 2.4).cos(), (i as f32 * 2.4).sin()] };
+        let half = (both - l) * 0.5;
+        circles[i].pos = sub(circles[i].pos, mul(n, half));
+        circles[j].pos = add(circles[j].pos, mul(n, half));
+        true
+    }
+    let mut pairs = 0;
+    // a handful (every fight so far): try every pair, which needs no grid and so no memory
+    if circles.len() <= 24 {
+        for i in 0..circles.len() {
+            for j in i + 1..circles.len() {
+                pairs += part(circles, i, j) as usize;
+            }
+        }
+        return pairs;
+    }
     let boxes: Vec<[f32; 4]> = circles.iter().map(|c| [c.pos[0] - c.r, c.pos[1] - c.r, c.pos[0] + c.r, c.pos[1] + c.r]).collect();
     let grid = Grid::new(32.0, &boxes);
-    let mut pairs = 0;
     for (i, b) in boxes.iter().enumerate() {
         grid.each(*b, |j| {
-            if j <= i || !overlap(circles[i].z, circles[j].z) {
-                return;
+            if j > i {
+                pairs += part(circles, i, j) as usize;
             }
-            let d = sub(circles[j].pos, circles[i].pos);
-            let (l, both) = (len(d), circles[i].r + circles[j].r);
-            if l >= both {
-                return;
-            }
-            // two on the very same spot have no direction to part in: give them one that depends on who they are
-            let n = if l > 1e-4 { mul(d, 1.0 / l) } else { [(i as f32 * 2.4).cos(), (i as f32 * 2.4).sin()] };
-            let half = (both - l) * 0.5;
-            circles[i].pos = sub(circles[i].pos, mul(n, half));
-            circles[j].pos = add(circles[j].pos, mul(n, half));
-            pairs += 1;
         });
     }
     pairs

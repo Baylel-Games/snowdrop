@@ -130,11 +130,13 @@ pub struct Brain {
     pub rest: f32,
     /// Seconds until it may swing again.
     wait: f32,
+    /// Seconds it has been within reach of its prey without finding its place beside them.
+    near: f32,
 }
 
 impl Brain {
     pub fn new(aggro: f32, rest: f32) -> Brain {
-        Brain { aggro, rest, wait: 0.0 }
+        Brain { aggro, rest, wait: 0.0, near: 0.0 }
     }
 }
 
@@ -229,6 +231,11 @@ pub struct Game {
     kinds: [Option<usize>; 5],
     /// Height of the slash sheet's arc above its pivot: the picture is turned about the pivot, so this is undone.
     slash_rise: f32,
+    /// The camera's turn at the last `update`: `sync` lays the dead out by how the picture shows them.
+    cam_angle: f32,
+    /// Kept between ticks so a step allocates nothing: the living actors and their circles.
+    living: Vec<usize>,
+    circles: Vec<Circle>,
 }
 
 impl Game {
@@ -250,6 +257,9 @@ impl Game {
             want_dash: -1.0,
             kinds,
             slash_rise: kinds[0].map_or(0.0, |k| set.sheets[k].height),
+            cam_angle: 0.0,
+            living: Vec::new(),
+            circles: Vec::new(),
         }
     }
 
@@ -326,6 +336,7 @@ impl Game {
     pub fn update(&mut self, scene: &mut Scene, input: &Input, cam_angle: f32, dt: f32) {
         let mv = if len(input.mv) > 1.0 { unit(input.mv, [0.0, 0.0]) } else { input.mv };
         self.wish = screen_to_world(mv, cam_angle);
+        self.cam_angle = cam_angle;
         if input.slash {
             self.want_slash = 0.0;
         }
@@ -366,13 +377,14 @@ impl Game {
             }
         }
         let prey = self.actors.get(self.player).filter(|p| p.alive()).map(|p| p.pos);
+        let right = screen_to_world([1.0, 0.0], cam_angle);
         let (mut strikes, mut arcs) = (Vec::new(), Vec::new());
         for i in 0..self.actors.len() {
             // what it wants: where to go (length up to 1), to slash, to dash
             let (wish, slash, dash) = if i == self.player {
                 (self.wish, self.want_slash >= 0.0, self.want_dash >= 0.0)
             } else {
-                think(&mut self.actors[i], prey, dt)
+                think(&mut self.actors[i], prey, right, dt)
             };
             let moving = len(wish) > 0.1;
             let mut dust = false;
@@ -460,20 +472,27 @@ impl Game {
         }
 
         // the living keep out of each other, then out of the walls that pushed them into
-        let living: Vec<usize> = (0..self.actors.len()).filter(|&i| self.actors[i].alive()).collect();
-        let mut circles: Vec<Circle> = living.iter().map(|&i| Circle { pos: self.actors[i].pos, r: self.actors[i].kind.radius, z: self.actors[i].z() }).collect();
+        let (mut living, mut circles) = (std::mem::take(&mut self.living), std::mem::take(&mut self.circles));
+        living.clear();
+        living.extend((0..self.actors.len()).filter(|&i| self.actors[i].alive()));
+        circles.clear();
+        circles.extend(living.iter().map(|&i| Circle { pos: self.actors[i].pos, r: self.actors[i].kind.radius, z: self.actors[i].z() }));
         if collide::separate(&mut circles) > 0 {
             for (c, &i) in circles.iter().zip(&living) {
                 let a = &mut self.actors[i];
                 a.pos = self.world.move_circle(a.pos, sub(c.pos, a.pos), c.r, c.z).pos;
             }
         }
+        (self.living, self.circles) = (living, circles);
 
         for i in arcs {
             self.arc(scene, i, cam_angle);
         }
         for i in strikes {
-            self.strike(scene, i);
+            // a swing whose owner was cut down or staggered earlier in this same tick does not land
+            if self.actors[i].state == State::Slash {
+                self.strike(scene, i);
+            }
         }
     }
 
@@ -544,6 +563,12 @@ impl Game {
     fn hit(&mut self, scene: &mut Scene, by: usize, on: usize) {
         let (from, face, kind) = (self.actors[by].pos, self.actors[by].facing, self.actors[by].kind);
         let v = &mut self.actors[on];
+        // a swing that is cut short never cuts: if its arc is already in the air (it is thrown ARC_LEAD early), take
+        // it back
+        if let (true, Some(slash)) = (v.state == State::Slash && v.arced && !v.struck, self.kinds[0]) {
+            let at = v.pos;
+            scene.effects.particles.retain(|p| !(p.kind == slash && p.age <= ARC_LEAD + 2.0 * TICK && len(sub(p.pos, at)) < 48.0));
+        }
         let away = unit(sub(v.pos, from), face);
         v.health = (v.health - kind.damage).max(0.0);
         let died = v.health <= 0.0;
@@ -584,6 +609,18 @@ impl Game {
             let Some(s) = scene.sprites.get_mut(a.sprite) else { continue };
             s.pos = a.pos;
             s.turn = facing(a.facing);
+            s.tint = [255; 4];
+            if a.state == State::Dead {
+                // A body that falls straight up or down the picture lies like a standing figure: it falls an eighth
+                // of a turn to one side instead. And once it is down it goes dark, so the dead are not taken for
+                // the living.
+                let on_screen = world_to_screen(a.facing, self.cam_angle);
+                if on_screen[0].abs() < 0.38 {
+                    s.turn += if on_screen[0] < 0.0 { 0.785 } else { -0.785 };
+                }
+                let k = ((a.state_time - 0.45) / 0.6).clamp(0.0, 1.0);
+                s.tint = [(255.0 - 105.0 * k) as u8, (255.0 - 115.0 * k) as u8, (255.0 - 95.0 * k) as u8, 255];
+            }
             s.anim = a.anims[a.state as usize];
             // the sword is held back through an enemy's warning, then the swing plays
             s.time = if a.state == State::Slash { (a.state_time - a.kind.hold).max(0.0) } else { a.state_time };
@@ -595,7 +632,8 @@ impl Game {
 }
 
 /// An enemy's thoughts for one tick: where to go, and whether to swing.
-fn think(a: &mut Actor, prey: Option<V>, dt: f32) -> (V, bool, bool) {
+/// `right` is the world direction that is to the right on screen.
+fn think(a: &mut Actor, prey: Option<V>, right: V, dt: f32) -> (V, bool, bool) {
     let still = ([0.0, 0.0], false, false);
     let (reach, state) = (a.kind.reach, a.state);
     let Some(brain) = &mut a.brain else { return still };
@@ -609,10 +647,16 @@ fn think(a: &mut Actor, prey: Option<V>, dt: f32) -> (V, bool, bool) {
         return still;
     }
     let toward = unit(d, a.facing);
-    if far > reach * 0.75 {
-        return (toward, false, false);
+    // It makes for the player's side, as the picture shows them, whichever side it is on already: two fighters one
+    // above the other on screen hide each other, side by side both can be seen. If it cannot find that place within
+    // half a second of being in reach, where it stands will do.
+    let side = if dot(d, right) > 0.0 { -1.0 } else { 1.0 };
+    let place = sub(add(prey, mul(right, side * reach * 0.7)), a.pos);
+    brain.near = if far <= reach * 0.75 { brain.near + dt } else { 0.0 };
+    if far > reach * 0.75 || (len(place) > 4.0 && brain.near < 0.5) {
+        return (unit(place, toward), false, false);
     }
-    // close enough: stand, face them, and swing when rested
+    // in place: stand, face them, and swing when rested
     a.facing = toward;
     if brain.wait <= 0.0 {
         brain.wait = brain.rest;
@@ -635,11 +679,16 @@ pub struct Auto {
     pub marks: Vec<(usize, String)>,
     /// Frames since the route ran out.
     after: usize,
+    /// The nearest it has been to the stop it is walking to, and the frames since it last got nearer.
+    nearest: f32,
+    stuck: usize,
+    /// Frames it has been within reach of a foe without finding its place beside them.
+    close: usize,
 }
 
 impl Auto {
     pub fn new(route: Vec<V>) -> Auto {
-        Auto { route, next: 0, frames: 0, marks: Vec::new(), after: 0 }
+        Auto { route, next: 0, frames: 0, marks: Vec::new(), after: 0, nearest: f32::MAX, stuck: 0, close: 0 }
     }
 
     /// The route is walked and a few seconds have gone by since.
@@ -656,14 +705,28 @@ impl Auto {
         let foe = game.actors.iter().filter(|a| a.alive() && a.team != team).map(|a| (len(sub(a.pos, pos)), a.pos)).min_by(|a, b| a.0.total_cmp(&b.0));
         if !p.alive() {
         } else if let Some((far, at)) = foe.filter(|f| f.0 < 80.0) {
-            // close with them and keep swinging
-            input.mv = go(at);
-            input.slash = far < 24.0 && self.frames % 5 == 0;
+            // close with them from the side they are on, as the picture shows it (a foe straight above or below
+            // is half hidden), and keep swinging; after a second in reach, swing from wherever it stands
+            let right = screen_to_world([1.0, 0.0], cam_angle);
+            let side = if dot(sub(pos, at), right) < 0.0 { -1.0 } else { 1.0 };
+            let place = add(at, mul(right, side * 20.0));
+            let level = dot(sub(pos, at), right).abs() > 0.8 * far;
+            self.close = if far < 24.0 { self.close + 1 } else { 0 };
+            input.slash = far < 24.0 && (level || self.close > 60) && self.frames % 5 == 0;
+            input.mv = if input.slash || len(sub(place, pos)) < 2.0 { mul(go(at), 0.05) } else { go(place) };
         } else if let Some(&to) = self.route.get(self.next) {
             let far = len(sub(to, pos));
-            if far < 6.0 {
+            if far < self.nearest - 1.0 {
+                (self.nearest, self.stuck) = (far, 0);
+            } else {
+                self.stuck += 1;
+            }
+            if far < 6.0 || self.stuck > 240 {
+                // it walks straight at a stop and knows no way round: one it cannot reach is given up, and said so
+                let what = if far < 6.0 { "reached".to_string() } else { format!("could not get nearer than {:.0} px to", self.nearest) };
                 self.next += 1;
-                self.marks.push((self.frames, format!("reached stop {} of the route", self.next)));
+                (self.nearest, self.stuck) = (f32::MAX, 0);
+                self.marks.push((self.frames, format!("{what} stop {} of the route", self.next)));
             } else {
                 input.mv = go(to);
                 input.dash = far > 90.0 && self.frames % 170 == 120;
@@ -684,9 +747,13 @@ impl Auto {
         }
     }
 
-    pub fn report(&self) {
+    /// `cut`: the run was stopped from outside (by --frames), so not having finished is nothing to remark on.
+    pub fn report(&self, cut: bool) {
         for (frame, what) in &self.marks {
             println!("frame {frame}: {what}");
+        }
+        if !self.done() && !cut {
+            println!("note: the stand-in player stopped after {} frames with {} of {} stops reached", self.frames, self.next, self.route.len());
         }
     }
 }
@@ -1003,17 +1070,20 @@ impl Script {
         }
     }
 
-    /// Prints a PASS or FAIL line for every check; true when all passed and the script ran to its end.
-    pub fn report(&self) -> bool {
+    /// Prints a PASS or FAIL line for every check. True when all passed and the script ran to its end, or was cut
+    /// short from outside (`cut`: by --frames, to save a picture of the middle of it) with no check failed so far.
+    pub fn report(&self, cut: bool) -> bool {
         for (frame, what) in &self.marks {
             println!("frame {frame}: {what}");
         }
         for c in &self.checks {
             println!("{}  {}: {}", if c.pass { "PASS" } else { "FAIL" }, c.name, c.detail);
         }
-        if !self.done() {
+        if !self.done() && cut {
+            println!("note: stopped by --frames after {} frames, in phase {} of {PHASES}: the later checks were not run", self.frames, self.phase + 1);
+        } else if !self.done() {
             println!("FAIL  the script did not finish: stopped in phase {} of {PHASES} after {} frames", self.phase + 1, self.frames);
         }
-        self.done() && self.checks.iter().all(|c| c.pass)
+        (self.done() || cut) && self.checks.iter().all(|c| c.pass)
     }
 }

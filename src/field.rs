@@ -15,7 +15,7 @@ use std::f32::consts::PI;
 pub struct Stage {
     pub player: [f32; 2],
     pub bandits: Vec<[f32; 2]>,
-    /// The torii's two posts and the edges of the world.
+    /// The torii's two posts and four walls `BORDER` px inside the world's edges.
     pub extra: Vec<Collider>,
     /// A walk for `game::Auto`, which plays the scene off-screen: through the grass, back to the path, through the
     /// torii and up to the shrine.
@@ -23,6 +23,9 @@ pub struct Stage {
 }
 
 const WORLD: f32 = 2400.0;
+/// Px from the world's edge that nobody can go: a belt of trees stands there, so the edge of the walkable field is
+/// a wood and not an invisible line in open grass. `main.rs` keeps the camera from looking past the world's edge.
+const BORDER: f32 = 96.0;
 /// Px between grass tufts where they stand thickest.
 const TUFT: f32 = 8.0;
 /// `Meadow::bare` above this is painted as bare earth by the shader.
@@ -73,7 +76,9 @@ impl Scene {
         objects.push(thing(shrine, 0, [yard[0], yard[1] - 84.0], 0.0, 2.0));
         let gate = [yard[0], yard[1] + meadow.yard_r + 120.0];
         objects.push(thing(torii, 0, gate, 0.0, 2.0));
-        for (dx, dy) in [(-52.0, -30.0), (52.0, -30.0), (-50.0, 120.0), (50.0, 120.0)] {
+        // two lanterns before the shrine, two as gateposts where the fence opens: the middle of the yard, where the
+        // fighting is, has nothing standing in front of it
+        for (dx, dy) in [(-52.0, -30.0), (52.0, -30.0), (-64.0, 142.0), (64.0, 142.0)] {
             objects.push(thing(lantern, 0, [yard[0] + dx, yard[1] + dy], 0.0, 1.5));
         }
         for dx in [-34.0, 34.0] {
@@ -130,9 +135,41 @@ impl Scene {
         for m in &mut maples {
             m.1 = objects[m.0].scale;
         }
+        // The wood round the field: two ragged rows of big trees inside the world's edge, close enough that their
+        // crowns join. The path leaves through a gap in the south side, closed by a fence.
+        let south = WORLD - BORDER;
+        let way_out = meadow.path_x(south);
+        let mut wood: Vec<[f32; 2]> = Vec::new();
+        let per_side = ((WORLD - 40.0) / 34.0) as usize;
+        for side in 0..4 {
+            for row in 0..2 {
+                for k in 0..per_side {
+                    let along = 20.0 + (k as f32 + row as f32 * 0.5 + rng.f() * 0.5) * 34.0;
+                    let deep = 20.0 + row as f32 * 38.0 + rng.f() * 24.0;
+                    let at = match side {
+                        0 => [along, deep],
+                        1 => [along, WORLD - deep],
+                        2 => [deep, along],
+                        _ => [WORLD - deep, along],
+                    };
+                    let (kind, paint) = (rng.f(), rng.below(3));
+                    if (side == 1 && (at[0] - way_out).abs() < 56.0) || trees.iter().chain(&wood).any(|&t| dist(t, at) < 26.0) {
+                        continue;
+                    }
+                    wood.push(at);
+                    // mostly pines; the maples here are the green ones, which drop no petals
+                    if kind < 0.75 { plant(&mut objects, &mut rng, pine, [0, 0, 1][paint], at) } else { plant(&mut objects, &mut rng, maple, 2, at) }
+                }
+            }
+        }
+        trees.extend(&wood);
+        for k in -1..=1 {
+            objects.push(thing(fence, 0, [way_out + k as f32 * 48.0, south + 10.0], 0.0, 1.5));
+        }
 
         // rocks, most of them where the ground is bare, a few big ones
         let mut rocks = 0;
+        let mut stones: Vec<[f32; 2]> = Vec::new();
         tries = 0;
         while rocks < 70 && tries < 4000 {
             tries += 1;
@@ -141,12 +178,14 @@ impl Scene {
                 continue;
             }
             rocks += 1;
+            stones.push(at);
             let scale = if rng.f() < 0.2 { 1.8 + rng.f() * 0.7 } else { 0.9 + rng.f() * 0.6 };
             objects.push(thing(rock, [0, 0, 1, 2][rng.below(4)], at, rng.f() * 2.0 * PI, scale));
         }
 
         // Pampas in clumps, some of them beside the path.
         let mut clumps = 0;
+        let mut plumes: Vec<[f32; 2]> = Vec::new();
         tries = 0;
         while clumps < 70 && tries < 4000 {
             tries += 1;
@@ -158,6 +197,7 @@ impl Scene {
                 continue;
             }
             clumps += 1;
+            plumes.push(at);
             let paint = [0, 0, 0, 1, 2][rng.below(5)];
             for _ in 0..4 + rng.below(7) {
                 let (a, r) = (rng.f() * 2.0 * PI, rng.f().sqrt() * 17.0);
@@ -172,6 +212,10 @@ impl Scene {
         // paints bare earth, the path or the yard; taller in the middle of a drift; gold and blue-green in drifts
         // of their own.
         let n = (WORLD / TUFT) as usize;
+        // how many tufts stand in each 16 px square of the world: the stand-in player's route looks for thick grass
+        const SQUARE: f32 = 16.0;
+        let squares = (WORLD / SQUARE) as usize;
+        let mut tufts = vec![0u8; squares * squares];
         for j in 0..n {
             for i in 0..n {
                 let at = [(i as f32 + 0.1 + rng.f() * 0.8) * TUFT, (j as f32 + 0.1 + rng.f() * 0.8) * TUFT];
@@ -191,6 +235,7 @@ impl Scene {
                 let paint = if tone > 0.63 { 1 } else if tone < 0.27 { 2 } else { 0 };
                 let scale = 0.9 + 0.75 * smooth(0.40, 0.72, drift) * (0.5 + size * 0.5) + size * 0.15;
                 objects.push(thing(grass, paint, at, turn * 2.0 * PI, scale));
+                tufts[((at[1] / SQUARE) as usize).min(squares - 1) * squares + ((at[0] / SQUARE) as usize).min(squares - 1)] += 1;
             }
         }
 
@@ -224,34 +269,57 @@ impl Scene {
             }
         }
 
-        // the torii's posts (a box round the whole gate would close it), and the edges of the world
+        // the torii's posts (a box round the whole gate would close it), and the edges of the field
         let post = |dx: f32| Collider { pos: [gate[0] + dx, gate[1]], shape: Shape::Circle { r: 5.0 }, z: [0.0, 80.0], tag: usize::MAX };
         let wall = |x: f32, y: f32, hx: f32, hy: f32| Collider { pos: [x, y], shape: Shape::Box { half: [hx, hy], rot: [1.0, 0.0] }, z: [0.0, 1000.0], tag: usize::MAX };
-        let (h, edge) = (WORLD * 0.5, 24.0);
-        let extra = vec![post(-28.0), post(28.0), wall(h, -edge, h + 2.0 * edge, 2.0 * edge), wall(h, WORLD + edge, h + 2.0 * edge, 2.0 * edge), wall(-edge, h, 2.0 * edge, h), wall(WORLD + edge, h, 2.0 * edge, h)];
+        // each wall is 200 px thick and its face is BORDER px inside the world's edge
+        let (h, thick) = (WORLD * 0.5, 100.0);
+        let extra = vec![
+            post(-28.0),
+            post(28.0),
+            wall(h, BORDER - thick, h + 2.0 * thick, thick),
+            wall(h, WORLD - BORDER + thick, h + 2.0 * thick, thick),
+            wall(BORDER - thick, h, thick, h),
+            wall(WORLD - BORDER + thick, h, thick, h),
+        ];
 
         let on_path = |y: f32| [meadow.path_x(y), y];
         let player = on_path(1560.0);
         let bandits = vec![[yard[0] - 70.0, yard[1] + 70.0], [yard[0] + 76.0, yard[1] + 40.0], [yard[0] + 8.0, yard[1] - 10.0], [gate[0] + 44.0, gate[1] + 130.0]];
-        // the stand-in player's walk starts with the thickest grass near by, so its wading can be looked at
-        let mut deep = ([player[0] + 110.0, player[1] - 60.0], 0.0);
-        for j in 0..12 {
-            for i in 0..24 {
-                let at = [player[0] - 230.0 + i as f32 * 20.0, player[1] - 230.0 + j as f32 * 20.0];
-                // the middle of a drift: thick here and all round
-                let thick = [[0.0, 0.0], [24.0, 0.0], [-24.0, 0.0], [0.0, 24.0], [0.0, -24.0]]
-                    .iter()
-                    .map(|d| [at[0] + d[0], at[1] + d[1]])
-                    .map(|p| if meadow.off_path(p) > 30.0 && Meadow::bare(p) < BARE - 0.1 { drift_at(p) } else { 0.0 })
-                    .fold(1.0, f32::min);
-                if thick > deep.1 && !trees.iter().any(|&t| dist(t, at) < 110.0) {
-                    deep = (at, thick);
+        // The stand-in player's walk starts with a wade through the thickest grass near by, so that can be looked
+        // at: the middle of the 112 px square north of it with the most tufts and no thin corner, clear of the path
+        // and of anything that would hide the player or stand in the way.
+        let tufts_at = |i: i32, j: i32| if i < 0 || j < 0 || i >= squares as i32 || j >= squares as i32 { 0 } else { tufts[j as usize * squares + i as usize] as u32 };
+        let mut deep = ([player[0] + 110.0, player[1] - 60.0], 0);
+        for j in -16..=0 {
+            for i in -16..=16 {
+                let at = [player[0] + i as f32 * SQUARE, player[1] - 60.0 + j as f32 * SQUARE];
+                let (ci, cj) = ((at[0] / SQUARE) as i32, (at[1] / SQUARE) as i32);
+                let (mut sum, mut least) = (0, u32::MAX);
+                for dj in -3..=3 {
+                    for di in -3..=3 {
+                        let c = tufts_at(ci + di, cj + dj);
+                        sum += c;
+                        least = least.min(c);
+                    }
+                }
+                // a thin corner counts against a square, but does not rule it out: there may be no perfect one
+                let score = sum + least * 40;
+                let clear = meadow.off_path(at) > 70.0
+                    && !trees.iter().any(|&t| dist(t, at) < 120.0)
+                    && !stones.iter().any(|&t| dist(t, at) < 64.0)
+                    && !plumes.iter().any(|&t| dist(t, at) < 72.0);
+                if clear && score > deep.1 {
+                    deep = (at, score);
                 }
             }
         }
+        let toward = [deep.0[0] - player[0], deep.0[1] - player[1]];
+        let far = dist(deep.0, player).max(1.0);
+        let step = [toward[0] / far * 24.0, toward[1] / far * 24.0];
         let route = vec![
-            deep.0,
-            [deep.0[0] + 30.0, deep.0[1] - 40.0],
+            [deep.0[0] - step[0], deep.0[1] - step[1]],
+            [deep.0[0] + step[0], deep.0[1] + step[1]],
             on_path(1280.0),
             on_path(1160.0),
             on_path(gate[1] + 150.0),

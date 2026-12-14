@@ -31,11 +31,16 @@ const LAMP: u32 = 4u;      // glows: stays full bright and casts a halo
 const SHADOW: u32 = 8u;    // ground shadow, not part of an object
 const OBJECT: u32 = 16u;   // an object pixel (bits 0-1 hold the object's light scale)
 
+// Trodden grass: right under a pusher only the slices up to TREAD px above the ground are left (twice as many
+// where it presses half as hard, and so on), and they lose TREAD_SHADE of their brightness.
+const TREAD: f32 = 3.0;
+const TREAD_SHADE: f32 = 0.55;
+
 struct Instance {
   @location(0) anchor: vec2<f32>,   // the object's place in the world
   @location(1) part: vec2<f32>,     // this slice's pivot relative to the object's pivot, in slice px
   @location(2) rot: vec4<f32>,      // cos, sin of the object's turn on screen, then of this slice's turn
-  @location(3) ltd: vec4<f32>,      // lift in px, the object's animation time, depth, bend in px at a full lean
+  @location(3) ltd: vec4<f32>,      // lift in px, the object's animation time, depth, bend in px at a full lean (negative: and pushers tread it down)
   @location(4) rect: vec4<u32>,     // x, y in the atlas and width, height of the trimmed slice
   @location(5) misc: vec4<i32>,     // trimmed rectangle's corner relative to the pivot, height, flags
                                     // (blink base | light scale << 6 | shadow 256 | flash 0..63 << 9 | scaled 32768)
@@ -47,12 +52,14 @@ struct Varying {
   @location(1) @interpolate(flat) rect: vec4<u32>,
   @location(2) @interpolate(flat) misc: vec4<i32>,
   @location(3) @interpolate(flat) time: f32,
+  @location(4) @interpolate(flat) trodden: f32,        // 0..1: how hard a pusher treads this slice down
 }
 
-// How far an object standing at `at` leans, as a vector in the world: 0 upright, length 1 right over; and in z how
-// hard the pushers alone press on it, 0..1: what is trodden on is flattened as well as leant.
+// How far an object standing at `at` leans, as a vector in the world: 0 upright, length 1 right over; in z how
+// hard the pushers alone press on it, 0..1: what is pushed is pressed down as well as leant; and in w how far it is
+// trodden down if it is grass, 0..1: all the way anywhere within half a pusher's radius, less further out.
 // Every slice of the object asks with the same place, so the whole stack leans one way.
-fn lean(at: vec2<f32>) -> vec3<f32> {
+fn lean(at: vec2<f32>) -> vec4<f32> {
   let dir = g.wind.xy;
   let t = g.wind.w;
   let along = dot(at, dir);
@@ -65,6 +72,7 @@ fn lean(at: vec2<f32>) -> vec3<f32> {
   let flutter = 0.1 * sin(t * 5.3 + dot(at, vec2<f32>(0.37, 0.61)));
   var l = dir * g.wind.z * (gust + flutter);
   var press = 0.0;
+  var tread = 0.0;
   let count = min(i32(g.wind2.z), 16);
   for (var i = 0; i < count; i++) {
     let p = g.pushers[i];
@@ -74,11 +82,12 @@ fn lean(at: vec2<f32>) -> vec3<f32> {
       let near = 1.0 - dist / p.z;
       l += d / max(dist, 0.001) * (near * near * p.w);
       press += near * near * p.w;
+      tread = max(tread, min(near * 2.0, 1.0) * min(p.w, 1.0));
     }
   }
   let len = length(l);
   if (len > 1.0) { l /= len; }
-  return vec3<f32>(l, min(press, 1.0));
+  return vec4<f32>(l, min(press, 1.0), tread);
 }
 
 @vertex
@@ -94,13 +103,28 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   // (the fragment shader un-turns with it and so lands on slice pixels). The quad needs rot.zw times the scale.
   var quad = in.rot.zw;
   if ((in.misc.w & 32768) != 0) { quad = quad / dot(quad, quad); }
+  var trodden = 0.0;
+  var gone = false;
   if (in.ltd.w != 0.0) {
     // the lean as it looks on screen, then a whole number of pixels of it
+    let bend = abs(in.ltd.w);
     let l = lean(in.anchor);
     let on_screen = vec2<f32>(l.x * g.cam.z - l.y * g.cam.w, (l.x * g.cam.w + l.y * g.cam.z) * squash);
-    c += floor(on_screen * in.ltd.w + 0.5);
-    // pressed down: the slice sinks by up to half of what it can bend (a shadow, which lies flat already, does not)
-    if ((in.misc.w & 256) == 0) { c.y += floor(l.z * in.ltd.w * 0.5 + 0.5); }
+    c += floor(on_screen * bend + 0.5);
+    if (in.ltd.w < 0.0) {
+      // What can be walked through (a negative bend says so: grass, pampas) is trodden down: the harder a pusher
+      // presses, the lower the slices that are left, so whoever stands in it stands in a hollow with sloping
+      // sides and can be seen. (The stalks are bent right over, out of sight; drawing them lying flat only fills
+      // the hollow with the same speckle as the grass round it.) A shadow lies flat already and stays.
+      if ((in.misc.w & 256) == 0) {
+        trodden = l.w;
+        gone = in.ltd.x * l.w > TREAD;
+      }
+    } else if ((in.misc.w & 256) == 0) {
+      // anything else that sways is pressed down a little: the slice sinks by up to half of what it can bend
+      let sink = floor(l.z * bend * 0.5 + 0.5);
+      c.y += sink;
+    }
   }
 
   // the quad is the trimmed rectangle plus one texel all round; the fragment shader cuts the exact shape
@@ -112,10 +136,12 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
 
   var out: Varying;
   out.pos = vec4<f32>(s.x / g.view.x * 2.0 - 1.0, 1.0 - s.y / g.view.y * 2.0, in.ltd.z, 1.0);
+  if (gone) { out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0); }   // outside the depth range: never drawn
   out.centre = vec4<f32>(c, in.rot.zw);
   out.rect = in.rect;
   out.misc = in.misc;
   out.time = in.ltd.y;
+  out.trodden = trodden;
   return out;
 }
 
@@ -153,7 +179,8 @@ fn fs(in: Varying) -> Targets {
       if (phase >= g.blink[i].w) { colour = g.blink[i].rgb / 255.0; lamp = 0u; }
     }
   }
-  out.colour = vec4<f32>(colour, 1.0);
+  // the hollow round a fighter is darker than the grass standing about it
+  out.colour = vec4<f32>(colour * (1.0 - TREAD_SHADE * in.trodden), 1.0);
   // the flash (0..63 here, 0..255 in the info picture's high byte) is applied by the light pass, after the lighting
   let flash = ((flags >> 9u) & 63u) * 255u / 63u;
   out.info = vec4<u32>(u32(in.misc.z), OBJECT | (lamp * LAMP) | ((flags >> 6u) & 3u) | (flash << 8u), 0u, 0u);

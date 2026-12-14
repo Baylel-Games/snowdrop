@@ -280,6 +280,17 @@ const hurtKeys = (hr, sw) => [
   { root: [0, -0.8, -0.8], lean: -0.08, twist: 0.05, head: 0.1, handR: hr, handL: [-5, 1.5, 3], sword: sw, footR: [2.6, -2, 0], footL: [-2.6, 0.5, 0] },
 ];
 
+// Both characters die the same way.
+const fall = -Math.PI / 2;
+const dieKeys = [     // staggers, falls on his back; the sword is dropped on frame 2
+  { pitch: -0.2, shift: [0, 0, 0], lean: -0.35, head: -0.4, root: [0, -1, -0.5], handR: [7.5, 0, 8], handL: [-7.5, -1, 7.5], footR: [3, -2.5, 0], footL: [-3, 1.5, 1.5], sword: [0.5, 0.2, 0.8] },
+  { pitch: -0.55, shift: [0, 2.5, 0], lean: -0.3, head: -0.45, root: [0, -1, -1], handR: [8, 0.5, 9], handL: [-8, 0, 9], footR: [3, -1.5, 0], footL: [-3, 2.5, 2], sword: [0.6, 0.1, 0.8] },
+  { pitch: -1.0, shift: [0, 5.5, 0.4], lean: -0.2, head: -0.3, root: [0, 0, -1], handR: [8.2, 1, 9], handL: [-8.2, 1, 9.5], footR: [3, 0, 0.5], footL: [-3, 3, 2.5], dropped: [8, 3, 6, 0.7, 0.3, 0.65] },
+  { pitch: -1.4, shift: [0, 7.5, 1.8], lean: -0.05, head: -0.1, root: [0, 0, 0], handR: [8.4, 1.5, 8.5], handL: [-8.4, 1.5, 9], footR: [3.2, 1, 1], footL: [-3.2, 3, 2], dropped: [8.5, 3.5, 2.2, 0.8, 0.5, 0.33] },
+  { pitch: fall, shift: [0, 8.5, 3.9], lean: 0.12, head: 0.2, root: [0, 0, 0], handR: [8.3, 0, 6.5], handL: [-8.3, 0, 8], footR: [3.4, 1.4, 0], footL: [-3.4, 2.4, 0], dropped: [7.5, 1, 0.6, 0.6, 0.8, 0] },
+  { pitch: fall, shift: [0, 8.5, 3.4], lean: 0.0, head: 0.0, root: [0, 0, 0], handR: [8.5, -0.6, 5.5], handL: [-8.5, -0.6, 9], footR: [3.8, 0.2, 0], footL: [-3.4, 0.6, 0], dropped: [7.5, 1, 0.6, 0.6, 0.8, 0] },
+];
+
 const swordsmanAnims = (() => {
   const slashKeys = [   // th: swing angle, el: tip raised (degrees); both hands on the hilt
     { th: 55, el: 15, twist: 0.3, lean: 0.0, root: [0, -0.5, -0.5], footL: [-2.4, 1.5, 0], footR: [2.6, -1.5, 0], hz: 6.0, rad: 4.5 },
@@ -305,6 +316,8 @@ const swordsmanAnims = (() => {
         footR: stride(ph, 1, 7.0, 2.6, 2.2), footL: stride(ph + Math.PI, -1, 7.0, 2.6, 2.2),
         handR: [5.0, -5.0, 4.4], sword: [0.25, -0.96, 0.12], handL: [-5.0, -5.0 + 0.6 * Math.sin(ph), 4.6] }; } },
     hurt: { frames: 3, fps: 10, loop: false, pose: t => keyAt(hurtKeys([5.3, 1.2, 2.8], [0.6, 0.3, 0.6]), t) },
+    // the shift that keeps a falling body over its ground point is a little more for him: his hat would leave the cell
+    die: { frames: 6, fps: 10, loop: false, pose: t => { const k = keyAt(dieKeys, t); return { ...k, shift: [k.shift[0], k.shift[1] * 1.3, k.shift[2]] }; } },
   };
 })();
 
@@ -318,15 +331,6 @@ const banditAnims = (() => {
     { ph: -42, hand: [0.6, 5.6, 3.6], lean: 0.46, root: [0, 2.4, -2.2], footL: [-3.0, 6.4, 0], footR: [3.2, -2.4, 0] },
     { ph: -34, hand: [0.8, 5.6, 3.6], lean: 0.34, root: [0, 2.6, -1.6], footL: [-3.0, 5.4, 0], footR: [3.2, -2.0, 0] },
     { ph: 30, hand: [1.8, 3.6, 6.0], lean: 0.1, root: [0, 1.0, -0.4], footL: [-3.1, 2.6, 0], footR: [3.2, -1.2, 0] },
-  ];
-  const fall = -Math.PI / 2;
-  const dieKeys = [     // staggers, falls on his back; the sword is dropped on frame 2
-    { pitch: -0.2, shift: [0, 0, 0], lean: -0.35, head: -0.4, root: [0, -1, -0.5], handR: [7.5, 0, 8], handL: [-7.5, -1, 7.5], footR: [3, -2.5, 0], footL: [-3, 1.5, 1.5], sword: [0.5, 0.2, 0.8] },
-    { pitch: -0.55, shift: [0, 2.5, 0], lean: -0.3, head: -0.45, root: [0, -1, -1], handR: [8, 0.5, 9], handL: [-8, 0, 9], footR: [3, -1.5, 0], footL: [-3, 2.5, 2], sword: [0.6, 0.1, 0.8] },
-    { pitch: -1.0, shift: [0, 5.5, 0.4], lean: -0.2, head: -0.3, root: [0, 0, -1], handR: [8.2, 1, 9], handL: [-8.2, 1, 9.5], footR: [3, 0, 0.5], footL: [-3, 3, 2.5], dropped: [8, 3, 6, 0.7, 0.3, 0.65] },
-    { pitch: -1.4, shift: [0, 7.5, 1.8], lean: -0.05, head: -0.1, root: [0, 0, 0], handR: [8.4, 1.5, 8.5], handL: [-8.4, 1.5, 9], footR: [3.2, 1, 1], footL: [-3.2, 3, 2], dropped: [8.5, 3.5, 2.2, 0.8, 0.5, 0.33] },
-    { pitch: fall, shift: [0, 8.5, 3.9], lean: 0.12, head: 0.2, root: [0, 0, 0], handR: [8.3, 0, 6.5], handL: [-8.3, 0, 8], footR: [3.4, 1.4, 0], footL: [-3.4, 2.4, 0], dropped: [7.5, 1, 0.6, 0.6, 0.8, 0] },
-    { pitch: fall, shift: [0, 8.5, 3.4], lean: 0.0, head: 0.0, root: [0, 0, 0], handR: [8.5, -0.6, 5.5], handL: [-8.5, -0.6, 9], footR: [3.8, 0.2, 0], footL: [-3.4, 0.6, 0], dropped: [7.5, 1, 0.6, 0.6, 0.8, 0] },
   ];
   return {
     idle: { frames: 4, fps: 5, loop: true, pose: t => { const b = -0.6 + 0.6 * Math.cos(t / 4 * TAU);    // the blade rests on his shoulder

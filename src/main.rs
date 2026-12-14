@@ -5,7 +5,9 @@
 //!   sprite-stack-engine --compare       no window: draws each object like the skill's viewer and counts differing pixels
 //!   sprite-stack-engine --scene field   a window with the playable field: WASD, J or the mouse to slash, Space to dash
 //!
-//! Run `node tools/export.js` once first; it writes the `assets` folder this program loads.
+//! The `assets` folder this program loads is in the repository. The README says how to rebuild it: `tools/export.js`
+//! with the skill's example page and art/field-objects.html (with no pages it writes the city's objects only, which is
+//! not enough for the field), then `tools/make-sprites.js`.
 
 mod assets;
 mod collide;
@@ -50,12 +52,15 @@ sprite-stack-engine [options]
                     back to stand-in sheets it draws into out/sprites)
   --sway-object ID  sway-test: the object the field is made of (default car)
   --turn DEG        any test scene with --bench: turn the camera, which otherwise looks straight on
-  --look X,Y        the same: move the camera this many world px from the middle of the test
+  --look X,Y        the same: move the camera this many world px from the middle of the test (in the field: from
+                    where it would be, and past the world's edge if asked, which the game's camera never shows)
   --particles N     sprite-test: keep about N more spark particles in the air, to time many of them
   --no-shake        sprite-test: keep the camera steady when a hit lands
   --size WxH        low-res picture size for --bench (default 960x540)
   --fit             --bench: make the picture big enough to hold the whole city, so every object is in view
-  --frames N        frames to draw (default 300; in a window: quit after N frames)
+  --frames N        frames to draw (in a window: quit after N frames). --bench draws 300 by default; with
+                    fight-test or field it runs until the script or the stand-in player is through (at most 3000),
+                    and --frames N stops it early: the fight test then reports only the checks it got to
   --shot FILE       save the last frame as a PNG
   --shot-frame N    --bench: save frame N (counted from 1) instead of the last one, and keep going
   --shot-scale N    make every pixel of that PNG N x N pixels (default 1)
@@ -64,7 +69,7 @@ sprite-stack-engine [options]
   --hidden          window: keep it invisible (for testing the window path)
   --bottom-up       emit slices bottom first instead of top first
   --no-light        skip lighting and halos
-  --assets DIR      folder written by tools/export.js (default assets)
+  --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
 
 Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
 In the field and the fight test: WASD or arrows run (as seen on screen, however the camera is turned), J or the left
@@ -205,12 +210,12 @@ impl Pilot {
         }
     }
 
-    /// Prints what happened; false when a check failed.
-    fn report(&self) -> bool {
+    /// Prints what happened; false when a check failed. `cut`: the run was stopped by --frames, not by the pilot.
+    fn report(&self, cut: bool) -> bool {
         match self {
-            Pilot::Test(script) => script.report(),
+            Pilot::Test(script) => script.report(cut),
             Pilot::Auto(auto) => {
-                auto.report();
+                auto.report(cut);
                 true
             }
         }
@@ -246,6 +251,16 @@ fn follow(center: &mut [f32; 2], to: [f32; 2], dt: f32) {
     let k = 1.0 - (-9.0 * dt).exp();
     center[0] += (to[0] - center[0]) * k;
     center[1] += (to[1] - center[1]) * k;
+}
+
+/// A camera middle moved, if need be, to where its picture shows nothing past the world's edge. Where the world is
+/// narrower than the picture it is the middle of the world. `view` is the picture's size in px.
+fn keep_in(center: [f32; 2], view: [f32; 2], angle: f32, world: [f32; 2]) -> [f32; 2] {
+    let (c, s) = (angle.cos().abs(), angle.sin().abs());
+    // half the ground the picture shows, along the world's x and y
+    let (hw, hh) = (view[0] * 0.5, view[1] * 0.5 / SQUASH);
+    let half = [hw * c + hh * s, hw * s + hh * c];
+    [0, 1].map(|k| if world[k] > 2.0 * half[k] { center[k].clamp(half[k], world[k] - half[k]) } else { world[k] * 0.5 })
 }
 
 fn make_scene(args: &Args, assets: &Assets) -> Result<Scene, String> {
@@ -351,6 +366,9 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
             script.frame(game, &mut scene, assets, args.turn.to_radians(), 1.0 / 60.0);
             played.push(t.elapsed().as_secs_f32() * 1e3);
             follow(&mut follower, game.focus(), 1.0 / 60.0);
+            if args.scene == Kind::Field {
+                follower = keep_in(follower, [w as f32, h as f32], args.turn.to_radians(), scene.world);
+            }
         }
         let (center, angle) = if args.fit {
             ([scene.world[0] * 0.5, scene.world[1] * 0.5 - 100.0], 0.0)
@@ -428,7 +446,7 @@ fn bench(args: &Args, assets: &Assets) -> Result<(), String> {
         println!("saved {}", path.display());
     }
     if let Some((_, script)) = &fight {
-        if !script.report() {
+        if !script.report(args.frames.is_some()) {
             return Err("the fight test failed".to_string());
         }
     }
@@ -619,8 +637,17 @@ impl Demo {
             self.angle += spin * dt;
         }
 
-        self.renderer.resize(((self.config.width as f32 / self.scale).ceil() as u32, (self.config.height as f32 / self.scale).ceil() as u32));
+        // The picture is the largest that fits the window at a whole `scale` screen px to the px, drawn in the
+        // middle of it: stretched over the whole window, some columns of px would come out narrower than others.
+        self.renderer.resize((((self.config.width as f32 / self.scale).floor() as u32).max(1), ((self.config.height as f32 / self.scale).floor() as u32).max(1)));
         let (w, h) = self.renderer.size();
+        let on_screen = [(w as f32 * self.scale).min(self.config.width as f32), (h as f32 * self.scale).min(self.config.height as f32)];
+        let corner = [((self.config.width as f32 - on_screen[0]) * 0.5).floor(), ((self.config.height as f32 - on_screen[1]) * 0.5).floor()];
+        self.renderer.blit_area = Some([corner[0], corner[1], on_screen[0], on_screen[1]]);
+        if args.scene == Kind::Field {
+            // the field's camera never looks past the edge of the world
+            self.center = keep_in(self.center, [w as f32, h as f32], self.angle, self.scene.world);
+        }
         let center = if self.game.is_some() { whole(self.center) } else { self.center };
         let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash: SQUASH, shake: self.scene.shake.offset };
         let t0 = Instant::now();
@@ -730,7 +757,7 @@ impl ApplicationHandler for App {
                 self.error = save_shot(path, &demo.renderer.read_picture(), w, h, self.args.shot_scale).err();
             }
             println!("drew {} frames in the window", demo.frame);
-            if demo.script.as_ref().is_some_and(|script| !script.report()) {
+            if demo.script.as_ref().is_some_and(|script| !script.report(true)) {
                 self.error = Some("the fight test failed".to_string());
             }
             event_loop.exit();

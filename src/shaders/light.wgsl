@@ -170,7 +170,13 @@ fn ground_at(p: vec2<f32>) -> vec3<f32> {
   if (g.ground.x < 0.5) { return g.bg.rgb; }
   let r = vec2<f32>(p.x - g.view.x * 0.5 - g.shake.x, (p.y - g.view.y * 0.5 - g.shake.y) / g.view.z);
   let w = floor(g.cam.xy + vec2<f32>(r.x * g.cam.z + r.y * g.cam.w, -r.x * g.cam.w + r.y * g.cam.z));
-  if (g.ground.x > 1.5) { return meadow_at(w); }
+  if (g.ground.x > 1.5) {
+    // Past the world's edge nothing is planted: there it is the dark floor of the wood that stands round the field,
+    // with a ragged edge. (The field's own camera never looks this far.)
+    let past = max(max(-w.x, w.x - g.world.x), max(-w.y, w.y - g.world.y));
+    if (past > (vnoise(w, 23.0) - 0.5) * 24.0) { return select(vec3<f32>(24.0, 30.0, 22.0), vec3<f32>(30.0, 36.0, 25.0), hash2(vec2<i32>(w)) > 0.6); }
+    return meadow_at(w);
+  }
   if (w.x < 0.0 || w.y < 0.0 || w.x >= g.world.x || w.y >= g.world.y) { return vec3<f32>(16.0, 19.0, 25.0); }
   let pitch = g.ground.yz;
   let block = g.ground2.xy;
@@ -295,11 +301,11 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   } else if ((me.g & SHADOW) != 0u) {
     out = ground * (1.0 - 120.0 / 255.0);
   }
-  // hit flash: an object or sprite pixel goes toward white, whatever the lighting made of it
-  let flash = me.g >> 8u;
-  if (object && flash != 0u) { out = mix(out, vec3<f32>(255.0), f32(flash) / 255.0); }
   // dusk over the meadow: the low sun warms what it lights and the dark goes toward violet; lamps keep their colour
   if (g.ground.x > 1.5 && !lamp) { out = out * vec3<f32>(1.08, 0.95, 0.80) + vec3<f32>(8.0, 2.0, 12.0); }
+  // hit flash: an object or sprite pixel goes toward white, whatever the lighting and the dusk made of it
+  let flash = me.g >> 8u;
+  if (object && flash != 0u) { out = mix(out, vec3<f32>(255.0), f32(flash) / 255.0); }
   // effects go over everything: fx.a of the scene is hidden, fx.rgb is added
   if (fx) {
     let f = textureLoad(fx_tex, p, 0);

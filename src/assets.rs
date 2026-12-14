@@ -319,7 +319,7 @@ fn pack_sheet(
 /// `dir/sprites` if that exists when no folder is named. No sprites is not an error.
 pub fn load(dir: &Path, sprites: Option<&Path>) -> Result<Assets, String> {
     let text = std::fs::read_to_string(dir.join("objects.json"))
-        .map_err(|e| format!("{}: {e}. Run `node tools/export.js` first.", dir.join("objects.json").display()))?;
+        .map_err(|e| format!("{}: {e}. The assets folder is rebuilt with tools/export.js and tools/make-sprites.js: see the README.", dir.join("objects.json").display()))?;
     let manifest: ManifestJson = serde_json::from_str(&text).map_err(|e| format!("objects.json: {e}"))?;
     let mut packer = Packer { data: Vec::new(), x: 0, y: 0, row: 0 };
     let mut blinks = Vec::new();

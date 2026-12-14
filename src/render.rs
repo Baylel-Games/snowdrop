@@ -164,6 +164,8 @@ pub struct Renderer {
     lamps_fx: wgpu::RenderPipeline,
     light_fx: wgpu::RenderPipeline,
     blit: Option<wgpu::RenderPipeline>,
+    /// Where in the window the picture is drawn (x, y, width, height in screen px); `None` stretches it over all of it.
+    pub blit_area: Option<[f32; 4]>,
     layouts: [wgpu::BindGroupLayout; 4],
     samplers: [wgpu::Sampler; 2],
     targets: Targets,
@@ -442,6 +444,7 @@ impl Renderer {
             lamps_fx,
             light_fx,
             blit,
+            blit_area: None,
             layouts,
             samplers,
             targets,
@@ -609,6 +612,9 @@ impl Renderer {
         if let (Some((view, smooth)), Some(blit)) = (window, &self.blit) {
             let mut pass = colour_pass(&mut encoder, view, &None, 0);
             pass.set_pipeline(blit);
+            if let Some([x, y, w, h]) = self.blit_area {
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            }
             pass.set_bind_group(0, &t.blit_bind[smooth as usize], &[]);
             pass.draw(0..3, 0..1);
         }
