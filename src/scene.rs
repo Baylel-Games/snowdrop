@@ -581,12 +581,15 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
     }
 
     let (bc, bs) = (c / (scale * scale), s / (scale * scale));
+    // Slices drawn more than a px apart (a scaled object, or a camera tilted low) would show gaps between them:
+    // then a layer is drawn for every px of height, each showing the slice at that height.
+    let stretched = scaled || opts.spacing > 1.0;
     let mut slice = |layer: i32| {
-        // unscaled, a layer is a slice; scaled, a layer is one px of height
-        let (z, up) = if scaled { ((layer as f32 / (opts.spacing * scale)) as i32, layer as f32) } else { (layer, layer as f32 * opts.spacing) };
+        // as drawn, a layer is a slice; stretched, a layer is one px of height
+        let (z, up) = if stretched { ((layer as f32 / (opts.spacing * scale)) as i32, layer as f32) } else { (layer, layer as f32 * opts.spacing) };
         let lift = round(up) + raise;
         let depth = (lift + 1.0 + z as f32 / 256.0) / DEPTH_RANGE;
-        let height = if scaled { (layer + 1) as i16 + alt as i16 } else { (z + 1 + alt_slices) as i16 };
+        let height = if stretched { (layer + 1) as i16 + alt as i16 } else { (z + 1 + alt_slices) as i16 };
         if z < def.count as i32 {
             let sl = body.slices[z as usize];
             if sl.w > 0 {
@@ -619,7 +622,7 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
             }
         }
     };
-    let layers = if scaled { (top as f32 * opts.spacing * scale).ceil() as i32 } else { top };
+    let layers = if stretched { (top as f32 * opts.spacing * scale).ceil() as i32 } else { top };
     if opts.top_first {
         (0..layers).rev().for_each(&mut slice);
     } else {

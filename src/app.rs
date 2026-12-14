@@ -16,6 +16,24 @@ use winit::{
 };
 
 pub const SQUASH: f32 = 0.75;
+/// The camera's tilt that goes with `SQUASH`, in degrees above the ground: about 48.6.
+pub fn default_tilt() -> f32 {
+    SQUASH.asin().to_degrees()
+}
+/// How steeply the camera looks down, as the two numbers drawing needs: how much the ground is squashed up the
+/// screen, and how many px a slice is lifted above the one below. `tilt` is in degrees above the ground: 90 looks
+/// straight down (ground not squashed, slices not lifted, so only roofs are seen), lower shows more of the sides.
+/// At the default tilt these are `SQUASH` and 1, the skill's own view; heights keep the same share of extra lift at
+/// every tilt.
+pub fn tilted(tilt: f32) -> (f32, f32) {
+    if (tilt - default_tilt()).abs() < 0.01 {
+        return (SQUASH, 1.0);
+    }
+    let a = tilt.clamp(MIN_TILT, 90.0).to_radians();
+    (a.sin(), a.cos() / (1.0 - SQUASH * SQUASH).sqrt())
+}
+/// Lower than this the stacks come apart: they have tops and no sides.
+pub const MIN_TILT: f32 = 25.0;
 
 /// The options every program run by `run` takes. A program's help is its own first lines followed by this.
 pub const OPTIONS: &str = "\
@@ -25,6 +43,8 @@ pub const OPTIONS: &str = "\
   --script          window, in a game: let the script or the stand-in player play instead of the keys
   --count N         objects in the scene, where the scene takes a number
   --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists)
+  --tilt DEG        how steeply the camera looks down, in degrees above the ground (default 48.6; 90 is straight
+                    down, 25 the lowest). In a window T and G change it
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
   --no-shake        --bench: keep the camera steady when a hit lands
@@ -42,7 +62,7 @@ pub const OPTIONS: &str = "\
   --no-light        skip lighting and halos
   --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
 
-Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
+Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, L lighting, O outline, Esc quit.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
 Space or Shift act, Q/E turn the camera, which follows the player, R starts again. 1-4, 0, L, O and Esc as above.";
 
@@ -64,6 +84,7 @@ pub struct Args {
     pub shake: bool,
     pub count: Option<usize>,
     pub turn: f32,
+    pub tilt: Option<f32>,
     pub frames: Option<usize>,
     pub size: (u32, u32),
     pub scale: Option<f32>,
@@ -91,6 +112,7 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
         shake: true,
         count: None,
         turn: 0.0,
+        tilt: None,
         frames: None,
         size: (960, 540),
         scale: None,
@@ -117,6 +139,7 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
             "--count" => a.count = Some(value("--count")?.parse().map_err(|_| "--count needs a number")?),
             "--sway-object" => a.sway_object = value("--sway-object")?,
             "--turn" => a.turn = value("--turn")?.parse().map_err(|_| "--turn needs a number of degrees")?,
+            "--tilt" => a.tilt = Some(value("--tilt")?.parse::<f32>().map_err(|_| "--tilt needs a number of degrees")?.clamp(MIN_TILT, 90.0)),
             "--scene" => a.scene = Some(value("--scene")?),
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
@@ -216,10 +239,10 @@ pub fn follow(center: &mut [f32; 2], to: [f32; 2], dt: f32) {
 
 /// A camera middle moved, if need be, to where its picture shows nothing past the world's edge. Where the world is
 /// narrower than the picture it is the middle of the world. `view` is the picture's size in px.
-pub fn keep_in(center: [f32; 2], view: [f32; 2], angle: f32, world: [f32; 2]) -> [f32; 2] {
+pub fn keep_in(center: [f32; 2], view: [f32; 2], angle: f32, squash: f32, world: [f32; 2]) -> [f32; 2] {
     let (c, s) = (angle.cos().abs(), angle.sin().abs());
     // half the ground the picture shows, along the world's x and y
-    let (hw, hh) = (view[0] * 0.5, view[1] * 0.5 / SQUASH);
+    let (hw, hh) = (view[0] * 0.5, view[1] * 0.5 / squash);
     let half = [hw * c + hh * s, hw * s + hh * c];
     [0, 1].map(|k| if world[k] > 2.0 * half[k] { center[k].clamp(half[k], world[k] - half[k]) } else { world[k] * 0.5 })
 }
@@ -290,7 +313,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     let (w, h) = renderer.size();
-    let opts = Options { spacing: 1.0, top_first: args.top_first };
+    let (squash, spacing) = tilted(args.tilt.unwrap_or(default_tilt()));
+    let opts = Options { spacing, top_first: args.top_first };
     // a game runs until its script is through, unless told how long
     let frames = args.frames.unwrap_or(if play.is_some() { 3000 } else { 300 });
     let warm = 20.min(frames / 2);
@@ -311,7 +335,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
             played.push(t.elapsed().as_secs_f32() * 1e3);
             follow(&mut follower, play.focus(), 1.0 / 60.0);
             if kept {
-                follower = keep_in(follower, [w as f32, h as f32], args.turn.to_radians(), scene.world);
+                follower = keep_in(follower, [w as f32, h as f32], args.turn.to_radians(), squash, scene.world);
             }
         }
         let (center, angle) = if args.fit {
@@ -324,7 +348,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         } else {
             tour(&scene, scene.time * 4.0)
         };
-        let cam = Camera { center, angle, view: [w as f32, h as f32], squash: SQUASH, shake: if args.shake { scene.shake.offset } else { [0.0, 0.0] } };
+        let cam = Camera { center, angle, view: [w as f32, h as f32], squash, shake: if args.shake { scene.shake.offset } else { [0.0, 0.0] } };
         let t0 = Instant::now();
         let in_view = scene.emit(assets, &cam, &opts, &mut instances);
         let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
@@ -468,6 +492,8 @@ struct Demo {
     keys: HashSet<KeyCode>,
     center: [f32; 2],
     angle: f32,
+    /// Degrees above the ground the camera looks down from.
+    tilt: f32,
     auto: bool,
     lit: bool,
     outline: bool,
@@ -526,6 +552,7 @@ impl App<'_> {
             effects: Vec::new(),
             keys: HashSet::new(),
             angle: 0.0,
+            tilt: self.args.tilt.unwrap_or(default_tilt()),
             auto: tour,
             lit: self.args.lit,
             outline: true,
@@ -553,6 +580,8 @@ impl Demo {
             held(KeyCode::KeyS) + held(KeyCode::ArrowDown) - held(KeyCode::KeyW) - held(KeyCode::ArrowUp),
         );
         let spin = held(KeyCode::KeyE) - held(KeyCode::KeyQ);
+        self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG)) * 25.0 * dt).clamp(MIN_TILT, 90.0);
+        let (squash, spacing) = tilted(self.tilt);
         if mx != 0.0 || my != 0.0 || spin != 0.0 {
             self.auto = false;
         }
@@ -578,8 +607,8 @@ impl Demo {
             // keys move the camera along the screen, whatever way the world is turned
             let (c, s) = (self.angle.cos(), self.angle.sin());
             let step = 360.0 * dt / self.scale.min(2.0);
-            self.center[0] += (mx * c + my / SQUASH * s) * step;
-            self.center[1] += (-mx * s + my / SQUASH * c) * step;
+            self.center[0] += (mx * c + my / squash * s) * step;
+            self.center[1] += (-mx * s + my / squash * c) * step;
             self.angle += spin * dt;
         }
 
@@ -591,12 +620,12 @@ impl Demo {
         let corner = [((self.config.width as f32 - on_screen[0]) * 0.5).floor(), ((self.config.height as f32 - on_screen[1]) * 0.5).floor()];
         self.renderer.blit_area = Some([corner[0], corner[1], on_screen[0], on_screen[1]]);
         if self.keep_in {
-            self.center = keep_in(self.center, [w as f32, h as f32], self.angle, self.scene.world);
+            self.center = keep_in(self.center, [w as f32, h as f32], self.angle, squash, self.scene.world);
         }
         let center = if self.play.is_some() { whole(self.center) } else { self.center };
-        let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash: SQUASH, shake: self.scene.shake.offset };
+        let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash, shake: self.scene.shake.offset };
         let t0 = Instant::now();
-        let seen = self.scene.emit(assets, &cam, &Options { spacing: 1.0, top_first }, &mut self.instances);
+        let seen = self.scene.emit(assets, &cam, &Options { spacing, top_first }, &mut self.instances);
         self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
         let build = t0.elapsed().as_secs_f32() * 1e3;
 
@@ -626,8 +655,8 @@ impl Demo {
             // the title says how a game stands
             let status = self.play.as_ref().map(|play| play.status()).filter(|s| !s.is_empty()).map_or(String::new(), |s| format!("{s} | "));
             self.window.set_title(&format!(
-                "{title} | {status}{} objects, {} in view, {} slices | build {:.2} ms, GPU {:.2} ms | {:.0} fps | {} x {} px",
-                self.scene.objects.len(), seen, self.instances.len(), self.tally.1 / n, self.gpu_ms, n / since, w, h
+                "{title} | {status}{} objects, {} in view, {} slices | build {:.2} ms, GPU {:.2} ms | {:.0} fps | {} x {} px | tilt {:.0}",
+                self.scene.objects.len(), seen, self.instances.len(), self.tally.1 / n, self.gpu_ms, n / since, w, h, self.tilt
             ));
             self.tally = (0, 0.0, Instant::now());
         }

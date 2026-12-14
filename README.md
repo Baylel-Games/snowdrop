@@ -37,10 +37,11 @@ node tools/make-sprites.js                                                      
 the field. A page may have any file name; a last argument that is not an existing file is the folder to write to. `node tools/make-sprites.js out/x --contact` also writes enlarged contact sheets to look at.
 
 Field keys: WASD or arrows run (as seen on screen), J or the left mouse button slashes, Space or Shift dashes, Q/E turn
-the camera, R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
+the camera, T/G tilt it (from straight down to 25 degrees above the ground; `--tilt DEG` starts at one; see
+docs/field-tilt-30.png), R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
 Esc quit. The title bar shows the player's health and how many bandits are left.
 
-City window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
+City window keys: WASD or arrows move, Q/E turn, T/G tilt, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
 The title bar shows objects in view, slices drawn and frame times.
 
 ```
