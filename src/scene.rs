@@ -6,6 +6,7 @@
 use crate::assets::{Assets, ObjectDef, Sheet, Solid};
 use crate::effects::{Burst, Effects, Emitter};
 use crate::render::{flash_flags, Instance, SpriteInstance, DEPTH_RANGE, FLAG_SCALED, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
+use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 pub struct Camera {
@@ -28,7 +29,12 @@ pub struct Options {
 }
 
 pub enum Motion {
+    /// Stays where it is put. `Scene` keeps the still objects in a grid to find the ones in view, so one that is
+    /// moved by hand afterwards needs `Scene::regrid`, or `Motion::Free` from the start.
     Still,
+    /// Moved by whoever owns it (a game writing `pos` every frame): the scene does not move it, and looks at it
+    /// every frame instead of trusting a grid.
+    Free,
     /// Straight line at a constant speed, wrapping at the world's edges.
     Travel { vel: [f32; 2] },
     /// Back and forth along y between two points, turning round at each end.
@@ -41,6 +47,7 @@ pub enum Motion {
 }
 
 /// The wind every swaying object bends in. It blows along `dir` and comes in gusts that roll across the world.
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Wind {
     /// Direction in the world. Any length; it is made length 1 on the way to the GPU.
     pub dir: [f32; 2],
@@ -166,6 +173,7 @@ pub struct Streets {
 /// The meadow the ground shader draws for the field scene (`meadow_at` in light.wgsl): a grass floor with bare
 /// patches, a round yard of trodden earth and a path that runs south from it, swinging from side to side. The
 /// functions here give the same shapes as the shader, so things can be planted to match the painted ground.
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Meadow {
     /// Middle of the yard; the path leaves it southward (+y).
     pub yard: [f32; 2],
@@ -242,6 +250,71 @@ pub struct Scene {
     pub focus: [f32; 2],
     /// The sprite test only: the script that keeps setting off effects.
     show: Option<Show>,
+    /// Where the still objects are, for `emit`. Built by `update` and again whenever objects were added or taken away.
+    grid: Option<ObjectGrid>,
+    /// Kept between frames so `emit` allocates nothing: the objects that may be in view.
+    near: std::cell::RefCell<Vec<u32>>,
+}
+
+/// The still objects by square of the world, and the others in a list. `emit` asks only the squares the picture
+/// can show, so a frame costs what is in view and not what is in the world.
+struct ObjectGrid {
+    /// Objects the grid was built for: a different number means it is stale.
+    count: usize,
+    cols: usize,
+    rows: usize,
+    /// `items[start[c]..start[c + 1]]` are the objects standing in square `c`.
+    start: Vec<u32>,
+    items: Vec<u32>,
+    /// Objects that are not `Motion::Still`.
+    movers: Vec<u32>,
+    /// The largest `Object::scale` and the highest `Object::alt` of any object.
+    scale: f32,
+    alt: f32,
+}
+
+/// Px along one side of a square of the grid.
+const SQUARE: f32 = 96.0;
+
+impl ObjectGrid {
+    fn new(objects: &[Object], world: [f32; 2]) -> ObjectGrid {
+        let cols = ((world[0] / SQUARE).ceil() as usize).clamp(1, 1024);
+        let rows = ((world[1] / SQUARE).ceil() as usize).clamp(1, 1024);
+        let mut grid = ObjectGrid { count: objects.len(), cols, rows, start: vec![0; cols * rows + 1], items: Vec::new(), movers: Vec::new(), scale: 1.0, alt: 0.0 };
+        let still = |o: &Object| matches!(o.motion, Motion::Still);
+        for (n, o) in objects.iter().enumerate() {
+            grid.scale = grid.scale.max(o.scale);
+            grid.alt = grid.alt.max(o.alt);
+            if still(o) {
+                let c = grid.square(o.pos);
+                grid.start[c + 1] += 1;
+            } else {
+                grid.movers.push(n as u32);
+            }
+        }
+        for c in 0..cols * rows {
+            grid.start[c + 1] += grid.start[c];
+        }
+        let mut next = grid.start.clone();
+        grid.items = vec![0; grid.start[cols * rows] as usize];
+        for (n, o) in objects.iter().enumerate().filter(|(_, o)| still(o)) {
+            let c = grid.square(o.pos);
+            grid.items[next[c] as usize] = n as u32;
+            next[c] += 1;
+        }
+        grid
+    }
+
+    /// The square a place is in; places outside the world count as in the square at its edge.
+    fn column(&self, x: f32) -> usize {
+        ((x / SQUARE).floor().max(0.0) as usize).min(self.cols - 1)
+    }
+    fn row(&self, y: f32) -> usize {
+        ((y / SQUARE).floor().max(0.0) as usize).min(self.rows - 1)
+    }
+    fn square(&self, at: [f32; 2]) -> usize {
+        self.row(at[1]) * self.cols + self.column(at[0])
+    }
 }
 
 /// The sprite test's script: where its stage is and which sprites and objects it plays with.
@@ -304,6 +377,8 @@ impl Scene {
             shake: Shake { amount: 0.0, decay: 9.0, offset: [0.0, 0.0], time: 0.0 },
             focus: [world[0] * 0.5, world[1] * 0.5],
             show: None,
+            grid: None,
+            near: Default::default(),
         }
     }
 
@@ -473,7 +548,16 @@ impl Scene {
         Ok(scene)
     }
 
+    /// Looks again at where the still objects stand. `update` does it by itself when objects were added or taken
+    /// away; call it after moving one that is `Motion::Still`.
+    pub fn regrid(&mut self) {
+        self.grid = Some(ObjectGrid::new(&self.objects, self.world));
+    }
+
     pub fn update(&mut self, dt: f32) {
+        if self.grid.as_ref().is_none_or(|g| g.count != self.objects.len()) {
+            self.regrid();
+        }
         self.time += dt;
         let (world, time) = (self.world, self.time);
         for o in &mut self.objects {
@@ -497,7 +581,29 @@ impl Scene {
         out.clear();
         let (cc, cs) = (cam.angle.cos(), cam.angle.sin());
         let mut seen = 0;
-        for o in &self.objects {
+        // Which objects to look at: all of them, or with a grid those in the squares the picture can show. The
+        // picture's corners on the ground give a box in the world; it is widened by as far as any object can reach
+        // into the picture from outside it (its width, its lean, and its height, which stands up the screen).
+        let mut near = self.near.borrow_mut();
+        near.clear();
+        match self.grid.as_ref().filter(|g| g.count == self.objects.len()) {
+            Some(grid) => {
+                let reach = assets.defs.iter().map(|d| d.radius + 4.0 + 2.0 * d.top as f32 * opts.spacing.max(1.0)).fold(0.0, f32::max) * grid.scale + grid.alt;
+                let (hw, hh) = (cam.view[0] * 0.5 + reach + 16.0, (cam.view[1] * 0.5 + reach + 16.0) / cam.squash.max(0.05));
+                let (ex, ey) = (hw * cc.abs() + hh * cs.abs(), hw * cs.abs() + hh * cc.abs());
+                let (c0, c1) = (grid.column(cam.center[0] - ex), grid.column(cam.center[0] + ex));
+                let (r0, r1) = (grid.row(cam.center[1] - ey), grid.row(cam.center[1] + ey));
+                for r in r0..=r1 {
+                    let (a, b) = (grid.start[r * grid.cols + c0] as usize, grid.start[r * grid.cols + c1 + 1] as usize);
+                    near.extend_from_slice(&grid.items[a..b]);
+                }
+                near.extend_from_slice(&grid.movers);
+                // in the order the objects are stored, so the picture is the same with the grid as without
+                near.sort_unstable();
+            }
+            None => near.extend(0..self.objects.len() as u32),
+        }
+        for o in near.iter().map(|&n| &self.objects[n as usize]) {
             let def = &assets.defs[o.def];
             let rel = [o.pos[0] - cam.center[0], o.pos[1] - cam.center[1]];
             let sx = rel[0] * cc - rel[1] * cs + cam.view[0] * 0.5 + cam.shake[0];
@@ -647,7 +753,7 @@ impl Motion {
     /// Moves a thing on by `dt`. `time` is the scene's clock, which the motions that follow a fixed path read.
     fn step(&self, pos: &mut [f32; 2], turn: &mut f32, world: [f32; 2], time: f32, dt: f32) {
         match *self {
-            Motion::Still => {}
+            Motion::Still | Motion::Free => {}
             Motion::Travel { vel } => {
                 pos[0] = (pos[0] + vel[0] * dt).rem_euclid(world[0]);
                 pos[1] = (pos[1] + vel[1] * dt).rem_euclid(world[1]);

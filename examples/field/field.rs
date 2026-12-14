@@ -8,6 +8,7 @@
 use sprite_stack_engine::assets::Assets;
 use sprite_stack_engine::collide::{Collider, Shape};
 use sprite_stack_engine::effects::{Burst, Effects, Emitter};
+use sprite_stack_engine::level::{Level, Wall};
 use sprite_stack_engine::scene::{vnoise, Meadow, Motion, Object, Rng, Scene, Wind};
 use std::f32::consts::PI;
 
@@ -102,7 +103,6 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
     // Trees: a maple grove behind the shrine, then maples and pines over the field, none nearer the path than
     // their crowns reach. Their trunks are solid; their crowns sway only a little.
     let mut trees: Vec<[f32; 2]> = Vec::new();
-    let mut maples: Vec<(usize, f32)> = Vec::new();
     let plant = |objects: &mut Vec<Object>, rng: &mut Rng, def: usize, paint: usize, at: [f32; 2]| {
         let scale = 1.7 + rng.f() * 0.6;
         objects.push(Object { sway: Some(0.07 + rng.f() * 0.04), ..thing(def, paint, at, rng.f() * 2.0 * PI, scale) });
@@ -111,7 +111,6 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
         let a = PI * (0.46 + k as f32 * 0.18) + rng.f() * 0.1;
         let at = [yard[0] - a.sin() * (ring + 52.0 + rng.f() * 30.0), yard[1] + a.cos() * (ring + 52.0 + rng.f() * 30.0)];
         trees.push(at);
-        maples.push((objects.len(), 0.0));
         plant(&mut objects, &mut rng, maple, if k % 3 == 1 { 1 } else { 0 }, at);
     }
     let mut tries = 0;
@@ -125,16 +124,12 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
         }
         trees.push(at);
         if kind >= 0.52 {
-            maples.push((objects.len(), 0.0));
             let paint = [0, 0, 1, 0, 1, 2][rng.below(6)];
             plant(&mut objects, &mut rng, maple, paint, at);
         } else {
             let paint = [0, 0, 1][rng.below(3)];
             plant(&mut objects, &mut rng, pine, paint, at);
         }
-    }
-    for m in &mut maples {
-        m.1 = assets.defs[objects[m.0].def].size;
     }
     // The wood round the field: two ragged rows of big trees inside the world's edge, close enough that their
     // crowns join. The path leaves through a gap in the south side, closed by a fence.
@@ -243,32 +238,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
     let mut scene = Scene::new(objects, world, None, Effects::new(&assets.sprites));
     scene.wind = Wind { dir: [1.0, 0.3], strength: 0.55, gust_len: 340.0, gust_speed: 130.0 };
 
-    // petals come off every red and amber maple and drift downwind as they fall
-    if let Some(petal) = assets.sprites.sheet("petal") {
-        for &(index, scale) in &maples {
-            let o = &scene.objects[index];
-            let tint = match o.paint {
-                0 => [255, 255, 255, 255],
-                1 => [255, 196, 96, 255],
-                _ => continue,
-            };
-            let shape = Burst {
-                dir: scene.wind.dir,
-                cone: 0.5,
-                speed: [26.0, 60.0],
-                up: [-6.0, 10.0],
-                gravity: 9.0,
-                drag: 0.5,
-                life: [4.0, 6.5],
-                size: [1.0, 1.0],
-                scatter: 15.0 * scale,
-                fade: 0.2,
-                tint,
-                ..scene.effects.preset(petal)
-            };
-            scene.effects.emitters.push(Emitter { kind: petal, pos: o.pos, height: 27.0 * scale, rate: 2.2, left: f32::INFINITY, shape, owed: 0.0 });
-        }
-    }
+    petals(&mut scene, assets);
 
     // the torii's posts (a box round the whole gate would close it), and the edges of the field
     let post = |dx: f32| Collider { pos: [gate[0] + dx, gate[1]], shape: Shape::Circle { r: 5.0 }, z: [0.0, 80.0], tag: usize::MAX };
@@ -342,4 +312,52 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
     scene.meadow = Some(meadow);
     scene.update(0.0);
     Ok((scene, Stage { player, bandits, extra, route }))
+}
+
+/// Petals come off every red and amber maple and drift downwind as they fall.
+pub fn petals(scene: &mut Scene, assets: &Assets) {
+    let Some(petal) = assets.sprites.sheet("petal") else { return };
+    let maples: Vec<([f32; 2], usize, f32)> =
+        scene.objects.iter().filter(|o| assets.defs[o.def].of == "maple").map(|o| (o.pos, o.paint, assets.defs[o.def].size)).collect();
+    for (pos, paint, scale) in maples {
+        let tint = match paint {
+            0 => [255, 255, 255, 255],
+            1 => [255, 196, 96, 255],
+            _ => continue,
+        };
+        let shape = Burst {
+            dir: scene.wind.dir,
+            cone: 0.5,
+            speed: [26.0, 60.0],
+            up: [-6.0, 10.0],
+            gravity: 9.0,
+            drag: 0.5,
+            life: [4.0, 6.5],
+            size: [1.0, 1.0],
+            scatter: 15.0 * scale,
+            fade: 0.2,
+            tint,
+            ..scene.effects.preset(petal)
+        };
+        scene.effects.emitters.push(Emitter { kind: petal, pos, height: 27.0 * scale, rate: 2.2, left: f32::INFINITY, shape, owed: 0.0 });
+    }
+}
+
+/// The field as a level file: what `build` planted, with the cast's places as marks (player, bandit, route) and the
+/// gateposts and the world's edges as walls.
+pub fn to_level(scene: &Scene, stage: &Stage, assets: &Assets) -> Level {
+    let mut level = Level::from_scene(scene, assets);
+    level.marks.insert("player".to_string(), vec![stage.player]);
+    level.marks.insert("bandit".to_string(), stage.bandits.clone());
+    level.marks.insert("route".to_string(), stage.route.clone());
+    level.walls = stage.extra.iter().map(Wall::of).collect();
+    level
+}
+
+/// The field from a level file: the scene, petals on its maples, and the cast's places from its marks.
+pub fn from_level(level: &Level, assets: &Assets) -> Result<(Scene, Stage), String> {
+    let mut scene = level.scene(assets)?;
+    petals(&mut scene, assets);
+    let player = level.mark("player").ok_or("the level has no mark called player")?;
+    Ok((scene, Stage { player, bandits: level.marked("bandit").to_vec(), extra: level.colliders(), route: level.marked("route").to_vec() }))
 }

@@ -92,6 +92,9 @@ pub struct Args {
     pub shot_frame: Option<usize>,
     pub script: bool,
     pub assets: PathBuf,
+    /// `--level FILE` and `--save-level FILE`: what they mean is the program's business.
+    pub level: Option<PathBuf>,
+    pub save_level: Option<PathBuf>,
 }
 
 pub fn parse_args(help: &str) -> Result<Args, String> {
@@ -120,6 +123,8 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
         shot_frame: None,
         script: false,
         assets: PathBuf::from("assets"),
+        level: None,
+        save_level: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -152,6 +157,8 @@ pub fn parse_args(help: &str) -> Result<Args, String> {
             }
             "--sprites" => a.sprites = Some(PathBuf::from(value("--sprites")?)),
             "--assets" => a.assets = PathBuf::from(value("--assets")?),
+            "--level" => a.level = Some(PathBuf::from(value("--level")?)),
+            "--save-level" => a.save_level = Some(PathBuf::from(value("--save-level")?)),
             "--size" => {
                 let v = value("--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size needs WxH, for example 960x540")?;

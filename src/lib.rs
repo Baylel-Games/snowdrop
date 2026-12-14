@@ -5,6 +5,7 @@
 //! - `render`: draws the instances: slices, lamps, lighting, effects, and the blit to a window.
 //! - `effects`: CPU particles. `sprites`: flat sprite sheets.
 //! - `collide`: circles and boxes that cannot be walked through, and arc queries for a swing.
+//! - `level`: a scene's still objects, ground and wind as a JSON file, with named places and walls for a game.
 //! - `app`: a window, an off-screen benchmark and the picture comparison, to run a scene with.
 //!
 //! The engine knows no game. `src/main.rs` is its own viewer (the city and two test scenes); `examples/field` is
@@ -14,6 +15,7 @@ pub mod app;
 pub mod assets;
 pub mod collide;
 pub mod effects;
+pub mod level;
 pub mod render;
 pub mod scene;
 pub mod sprites;

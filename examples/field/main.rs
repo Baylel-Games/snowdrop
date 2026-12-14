@@ -15,7 +15,11 @@ mod game;
 use game::{Auto, Game, Input, Script};
 use sprite_stack_engine::app::{self, Args, Keys, Play, Setup};
 use sprite_stack_engine::assets::Assets;
+use sprite_stack_engine::level::Level;
 use sprite_stack_engine::scene::Scene;
+
+/// The level the field plays unless told otherwise.
+const LEVEL: &str = "levels/field.json";
 
 const HELP: &str = "\
 field [options]
@@ -27,6 +31,8 @@ field [options]
                     fight-test: a small arena with a swordsman to play and a bandit to fight. With --bench a
                     script plays it (run at a wall, dash, slash out of and in range, kill, be hit) and prints
                     PASS or FAIL lines; the exit code is 1 if any check fails
+  --level FILE      field: play this level file (default levels/field.json; if that is missing the field is planted by rule)
+  --save-level FILE field: plant the field by rule and write it as a level file
 ";
 
 /// Who plays when nobody is at the keys: the fight test's script, which checks what happens, or the field's
@@ -96,7 +102,19 @@ impl Play for Fight {
 fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     match args.scene.as_deref().unwrap_or("field") {
         "field" => {
-            let (mut scene, stage) = field::build(assets, 7)?;
+            // The field is a level file. `--save-level FILE` plants it afresh by rule (field.rs) and writes it;
+            // `--level FILE` plays another; with neither it plays levels/field.json, or plants one if that is gone.
+            let file = args.level.clone().unwrap_or_else(|| std::path::PathBuf::from(LEVEL));
+            let (mut scene, stage) = if let Some(out) = &args.save_level {
+                let (scene, stage) = field::build(assets, 7)?;
+                field::to_level(&scene, &stage, assets).save(out)?;
+                println!("level written to {}", out.display());
+                (scene, stage)
+            } else if args.level.is_some() || file.is_file() {
+                field::from_level(&Level::load(&file)?, assets)?
+            } else {
+                field::build(assets, 7)?
+            };
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
             let play: Box<dyn Play> = Box::new(Fight { game, pilot: Pilot::Auto(auto) });
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
