@@ -1,15 +1,43 @@
-# sprite-stack-engine
+<p align="center"><img src="docs/logo.svg" alt="Snowdrop" width="520"></p>
 
-A prototype GPU renderer for sprite-stacked objects, in Rust with `wgpu`. It loads the objects the
-[sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill) makes (slice sheets, moving parts,
-walk frames, blinking lamps) and draws a city of 10,000 of them with the skill's lighting, outline and lamp halos.
+# Snowdrop
 
-The engine is a library (`src/lib.rs`): drawing, wind, flat sprites, particles, collisions, and a window and
-benchmark to run a scene with. It knows no game. `src/main.rs` is its own viewer, the city.
+**A pixel-art game engine for browsers.** Snowdrop draws worlds made of sprite stacks (pixel-art objects built from
+flat slices, so they turn and tilt like 3D while every pixel stays hand-placed) on the GPU, in Rust with `wgpu`.
+The same code runs in a browser tab through WebGPU and as a desktop program.
 
-A small game built on it is an example, `examples/field`: a windy meadow at dusk where a swordsman
-walks a path through a torii to a shrine and fights the seven bandits waiting there. It is a prototype to judge the feel
-by, not a game: one scene and no sound.
+- **Pixel-exact.** Everything is drawn into a low-resolution picture and scaled up by whole pixels: objects, light,
+  weather and UI share one pixel grid. No sub-pixel smear, no mixed pixel sizes.
+- **Fast.** One instanced quad per slice, depth from height, no sorting: the field below draws 118,000 slices in
+  2 ms on a desktop GPU.
+- **A camera that turns and tilts**, from straight down to almost a side view.
+- **Built in:** wind that bends grass and trees, time of day and night lights, rain and fog, flat sprites and
+  particles, collisions, levels as JSON files, a pixel UI layer with menus, keyboard, mouse and gamepad.
+- **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
+  slice sheets, moving parts, walk frames, blinking lamps.
+
+It is a prototype: two example scenes, no sound yet, tested on one desktop GPU and briefly in one Chromium
+browser. See "Not done yet" below.
+
+## In a browser
+
+```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli          # at the wasm-bindgen version in Cargo.lock
+node tools/build-web.js                 # builds the field example into web/
+node tools/serve-web.js                 # then open http://localhost:8080
+```
+
+The page needs a browser with WebGPU. Assets and levels travel in one pack file inside the build.
+
+## What is in the repository
+
+The engine is a library (`src/lib.rs`). It knows no game. `src/main.rs` is its own viewer: a city of 10,000
+objects. Two examples are built on it:
+
+- `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
+  the seven bandits waiting there. This is the one the browser build runs.
+- `examples/drive`: an endless coast road at sunset, seen almost from the side.
 
 ![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)

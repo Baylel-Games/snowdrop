@@ -15,11 +15,11 @@ mod hud;
 
 use game::{Auto, Game, Input, Script};
 use hud::{Hud, Screen, Standing};
-use sprite_stack_engine::app::{self, Args, Ask, Keys, Play, Setup};
-use sprite_stack_engine::ui::{Ui, UiInput};
-use sprite_stack_engine::assets::Assets;
-use sprite_stack_engine::level::Level;
-use sprite_stack_engine::scene::Scene;
+use snowdrop::app::{self, Args, Ask, Keys, Play, Setup};
+use snowdrop::ui::{Ui, UiInput};
+use snowdrop::assets::Assets;
+use snowdrop::level::Level;
+use snowdrop::scene::Scene;
 
 /// The level the field plays unless told otherwise.
 const LEVEL: &str = "levels/field.json";
@@ -164,7 +164,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
                 field::to_level(&scene, &stage, assets).save(out)?;
                 println!("level written to {}", out.display());
                 (scene, stage)
-            } else if args.level.is_some() || sprite_stack_engine::files::is_file(&file) {
+            } else if args.level.is_some() || snowdrop::files::is_file(&file) {
                 field::from_level(&Level::load(&file)?, assets)?
             } else {
                 field::build(assets, 7)?

@@ -1,8 +1,8 @@
 //! The fight test's arena: a small yard to check the fight in, piece by piece.
 
-use sprite_stack_engine::assets::Assets;
-use sprite_stack_engine::effects::Effects;
-use sprite_stack_engine::scene::{vnoise, Meadow, Motion, Object, Rng, Scene};
+use snowdrop::assets::Assets;
+use snowdrop::effects::Effects;
+use snowdrop::scene::{vnoise, Meadow, Motion, Object, Rng, Scene};
 use std::f32::consts::PI;
 
 /// Where the fight test's cast stands.

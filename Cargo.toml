@@ -1,8 +1,8 @@
 [package]
-name = "sprite-stack-engine"
+name = "snowdrop"
 version = "0.1.0"
 edition = "2021"
-description = "GPU engine for sprite-stacked games: renderer, wind, flat sprites, particles and collisions"
+description = "Snowdrop: a pixel-art game engine for browsers and desktop, built on sprite stacking and WebGPU"
 license = "MIT"
 
 [dependencies]

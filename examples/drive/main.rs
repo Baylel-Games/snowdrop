@@ -6,11 +6,11 @@
 //!
 //! Left and right brake and speed up, up and down change lane. The day runs from sunset into night and back.
 
-use sprite_stack_engine::app::{self, Args, Ask, Keys, Play, Setup};
-use sprite_stack_engine::assets::Assets;
-use sprite_stack_engine::effects::Effects;
-use sprite_stack_engine::scene::{facing, Coast, Light, Motion, Object, Rng, Scene, Sky, Wind};
-use sprite_stack_engine::ui::{self, Ui, UiInput};
+use snowdrop::app::{self, Args, Ask, Keys, Play, Setup};
+use snowdrop::assets::Assets;
+use snowdrop::effects::Effects;
+use snowdrop::scene::{facing, Coast, Light, Motion, Object, Rng, Scene, Sky, Wind};
+use snowdrop::ui::{self, Ui, UiInput};
 
 const HELP: &str = "\
 drive: a coast road at sunset

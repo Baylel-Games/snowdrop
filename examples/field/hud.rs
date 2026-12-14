@@ -1,7 +1,7 @@
 //! The field's UI: a health bar and a count of bandits while playing, and the title, pause and end screens.
 
-use sprite_stack_engine::app::Ask;
-use sprite_stack_engine::ui::{self, Menu, Ui, UiInput, DIM, GOLD, RED, WHITE};
+use snowdrop::app::Ask;
+use snowdrop::ui::{self, Menu, Ui, UiInput, DIM, GOLD, RED, WHITE};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Screen {

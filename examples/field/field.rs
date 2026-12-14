@@ -5,11 +5,11 @@
 //! `Meadow` in the scene has the same shapes, so grass is planted where the shader paints grass and nothing grows
 //! on the path.
 
-use sprite_stack_engine::assets::Assets;
-use sprite_stack_engine::collide::{Collider, Shape};
-use sprite_stack_engine::effects::{Burst, Effects, Emitter};
-use sprite_stack_engine::level::{Level, Wall};
-use sprite_stack_engine::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Stream, Wind};
+use snowdrop::assets::Assets;
+use snowdrop::collide::{Collider, Shape};
+use snowdrop::effects::{Burst, Effects, Emitter};
+use snowdrop::level::{Level, Wall};
+use snowdrop::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Stream, Wind};
 use std::f32::consts::PI;
 
 /// Where the field's cast starts, and the solid shapes no object's own `solid` gives.
