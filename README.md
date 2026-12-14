@@ -37,8 +37,7 @@ node tools/make-sprites.js                                                      
 the field. A page may have any file name; a last argument that is not an existing file is the folder to write to. `node tools/make-sprites.js out/x --contact` also writes enlarged contact sheets to look at.
 
 Field keys: WASD or arrows run (as seen on screen), J or the left mouse button slashes, Space or Shift dashes, Q/E turn
-the camera, T/G tilt it (from straight down to 25 degrees above the ground; `--tilt DEG` starts at one; see
-docs/field-tilt-30.png), R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
+the camera, T/G tilt it (from straight down to 25 degrees above the ground; the field starts at 30, `--tilt DEG` at any), R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
 Esc quit. The title bar shows the player's health and how many bandits are left.
 
 City window keys: WASD or arrows move, Q/E turn, T/G tilt, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
@@ -121,10 +120,11 @@ The field, 34,527 objects, with the stand-in player walking and fighting:
 
 | Picture | Objects in view | Slices drawn | Frame | GPU part |
 | --- | --- | --- | --- | --- |
-| 960 x 540 | 3,800 | 52,000 | 1.0 ms | 0.17 ms |
-| 1920 x 1080 | 16,600 | 227,000 | 3.4 ms | 0.48 ms |
+| 960 x 540 | 6,500 | 121,000 | 1.8 ms | 0.14 ms |
+| 1920 x 1080 | 25,500 | 478,000 | 6.3 ms | 0.45 ms |
 
-Most of the field's frame is the CPU walking all 34,500 objects to find the ones in view and writing their slices;
+The field's camera looks down from 30 degrees, which shows twice as much ground as the city's view and draws a
+layer for every px of height (at the city's tilt the same walk takes 1.0 ms). Most of the field's frame is the CPU walking all 34,500 objects to find the ones in view and writing their slices;
 there is no grid to skip the far ones yet. The game step itself takes 0.003 ms.
 
 The `--compare` figures above were for the city's five objects. With the field's ten and their 16 redrawn sizes there are 93 pictures, and
@@ -142,9 +142,10 @@ has no wind).
   never hit, so the balance for a person at the keys is a guess. They walk straight to their place with no
   path-finding, there is one kind of bandit, no sound, no health bar (the title bar has the number), no win or
   lose screen: dying or R starts the scene again.
-- A character directly behind another, or behind a tree, the torii, the shrine or a lantern, is hidden; nothing
-  fades or outlines them. The trodden hollow follows a fighter at once and springs back at once behind them: there
-  is no trail. How it and the wind in thick grass look in motion has not been seen.
+- Whatever stands in front of a fighter (a tree, the torii, the shrine, a lantern) is drawn with most of its pixels
+  left out over the fighter's body, so they show through a dotted window; how that looks in motion has not been
+  seen. A character directly behind another character is still hidden. The trodden hollow follows a fighter at
+  once and springs back at once behind them: there is no trail.
 - Characters are lit as one flat height. Scenery comes in two or three sizes of each kind, not any size.
 - The slash arc is one picture turned to the facing; it keeps playing during hit-stop. Particles do not collide with
   objects. Dead bodies lie where they fall and can overlap a lantern; they leave no blood on the ground. The light

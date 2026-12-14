@@ -99,7 +99,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
             let (mut scene, stage) = field::build(assets, 7)?;
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
             let play: Box<dyn Play> = Box::new(Fight { game, pilot: Pilot::Auto(auto) });
-            Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, ..Setup::new(scene) })
+            Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         "fight-test" => {
             let (mut scene, arena) = arena::build(assets, 7)?;

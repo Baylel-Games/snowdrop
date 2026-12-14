@@ -43,7 +43,7 @@ pub const OPTIONS: &str = "\
   --script          window, in a game: let the script or the stand-in player play instead of the keys
   --count N         objects in the scene, where the scene takes a number
   --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists)
-  --tilt DEG        how steeply the camera looks down, in degrees above the ground (default 48.6; 90 is straight
+  --tilt DEG        how steeply the camera looks down, in degrees above the ground (default 48.6, or what the scene asks for; 90 is straight
                     down, 25 the lowest). In a window T and G change it
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
@@ -213,11 +213,13 @@ pub struct Setup {
     pub keep_in: bool,
     /// Screen pixels per picture pixel in the window, unless `--scale` says otherwise.
     pub scale: f32,
+    /// Degrees above the ground the camera looks down from, unless `--tilt` says otherwise: see `tilted`.
+    pub tilt: f32,
 }
 
 impl Setup {
     pub fn new(scene: Scene) -> Setup {
-        Setup { scene, play: None, tour: false, keep_in: false, scale: 2.0 }
+        Setup { scene, play: None, tour: false, keep_in: false, scale: 2.0, tilt: default_tilt() }
     }
 }
 
@@ -303,7 +305,7 @@ fn mean(v: &[f32]) -> f32 {
 }
 
 fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
-    let Setup { mut scene, mut play, tour: touring, keep_in: kept, .. } = make(args, assets)?;
+    let Setup { mut scene, mut play, tour: touring, keep_in: kept, tilt, .. } = make(args, assets)?;
     let mut renderer = headless(assets, args.size)?;
     if args.fit {
         let want = (scene.world[0].ceil() as u32 + 64, (scene.world[1] * SQUASH).ceil() as u32 + 320);
@@ -313,7 +315,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     let (w, h) = renderer.size();
-    let (squash, spacing) = tilted(args.tilt.unwrap_or(default_tilt()));
+    let (squash, spacing) = tilted(args.tilt.unwrap_or(tilt));
     let opts = Options { spacing, top_first: args.top_first };
     // a game runs until its script is through, unless told how long
     let frames = args.frames.unwrap_or(if play.is_some() { 3000 } else { 300 });
@@ -534,7 +536,7 @@ impl App<'_> {
         let info = adapter.get_info();
         println!("adapter: {} ({:?}), window format {:?}", info.name, info.backend, config.format);
         let renderer = Renderer::new(&adapter, device, queue, &self.assets, Some(config.format), (64, 64))?;
-        let Setup { scene, play, tour, keep_in, scale } = (self.make)(&self.args, &self.assets)?;
+        let Setup { scene, play, tour, keep_in, scale, tilt } = (self.make)(&self.args, &self.assets)?;
         let now = Instant::now();
         Ok(Demo {
             window,
@@ -552,7 +554,7 @@ impl App<'_> {
             effects: Vec::new(),
             keys: HashSet::new(),
             angle: 0.0,
-            tilt: self.args.tilt.unwrap_or(default_tilt()),
+            tilt: self.args.tilt.unwrap_or(tilt),
             auto: tour,
             lit: self.args.lit,
             outline: true,
