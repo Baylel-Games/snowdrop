@@ -36,6 +36,14 @@ const FRICTION: f32 = 8.0;
 const ARC_LEAD: f32 = 0.09;
 /// Seconds the slash arc's picture takes to play: it is at its widest, in front of the swinger, at the cut.
 const ARC_SECS: f32 = 0.24;
+/// Enemies that close with the player at one time; the rest wait their turn in a ring round the fight.
+const FRONT: usize = 2;
+/// Px from the player at which those waiting stand.
+const RING: f32 = 62.0;
+/// Seconds between one enemy starting a swing and the next being allowed to: their cuts come one after another.
+const SWING_GAP: f32 = 0.55;
+/// Part of a hit's knockback that still moves someone the hit does not stagger.
+const SHOVE: f32 = 0.3;
 const PUSH_RADIUS: f32 = 30.0;
 /// Over 1: the grass right beside a fighter lies flat, and the push is still felt further out.
 const PUSH_STRENGTH: f32 = 1.5;
@@ -116,12 +124,17 @@ pub struct Fighter {
     pub lunge: f32,
     /// Px a second it throws whoever it hits.
     pub knockback: f32,
+    /// Seconds after a hit has staggered it that further hits hurt but do not stagger: it cannot be held helpless
+    /// by one hit after another, and swings back through them.
+    pub poise: f32,
+    /// Seconds after being hit that no other hit lands on it at all.
+    pub mercy: f32,
 }
 
 pub const SWORDSMAN: Fighter =
-    Fighter { sheet: "swordsman", run: 85.0, radius: 7.0, health: 100.0, damage: 12.0, reach: 26.0, half_angle: 1.1, hold: 0.0, windup: 0.16, lunge: 40.0, knockback: 150.0 };
+    Fighter { sheet: "swordsman", run: 85.0, radius: 7.0, health: 100.0, damage: 12.0, reach: 26.0, half_angle: 1.1, hold: 0.0, windup: 0.16, lunge: 40.0, knockback: 150.0, poise: 0.0, mercy: 0.55 };
 pub const BANDIT: Fighter =
-    Fighter { sheet: "bandit", run: 45.0, radius: 7.0, health: 36.0, damage: 10.0, reach: 24.0, half_angle: 0.9, hold: 0.25, windup: 0.25, lunge: 15.0, knockback: 110.0 };
+    Fighter { sheet: "bandit", run: 58.0, radius: 7.0, health: 60.0, damage: 12.0, reach: 24.0, half_angle: 0.9, hold: 0.25, windup: 0.25, lunge: 55.0, knockback: 110.0, poise: 1.3, mercy: 0.0 };
 
 /// What an enemy has in mind.
 pub struct Brain {
@@ -133,11 +146,15 @@ pub struct Brain {
     wait: f32,
     /// Seconds it has been within reach of its prey without finding its place beside them.
     near: f32,
+    /// It has seen the player (or felt their sword) and is after them; it gives up three times as far off as it woke.
+    awake: bool,
+    /// It is one of the `FRONT` that fight; the others wait in the ring.
+    engaged: bool,
 }
 
 impl Brain {
     pub fn new(aggro: f32, rest: f32) -> Brain {
-        Brain { aggro, rest, wait: 0.0, near: 0.0 }
+        Brain { aggro, rest, wait: 0.0, near: 0.0, awake: false, engaged: false }
     }
 }
 
@@ -170,6 +187,9 @@ pub struct Actor {
     struck: bool,
     arced: bool,
     dash_wait: f32,
+    /// Seconds left of `Fighter::poise` and of `Fighter::mercy`.
+    poise: f32,
+    mercy: f32,
 }
 
 impl Actor {
@@ -222,6 +242,8 @@ pub struct Game {
     pub events: Vec<Event>,
     /// Ticks of hit-stop left.
     stop: u32,
+    /// Seconds until an enemy may start a swing: see `SWING_GAP`.
+    swing_wait: f32,
     /// Time handed to `update` and not yet stepped.
     owed: f32,
     /// The player's move in the world, and how long ago slash and dash were pressed (negative: not waiting).
@@ -252,6 +274,7 @@ impl Game {
             frozen: 0,
             events: Vec::new(),
             stop: 0,
+            swing_wait: 0.0,
             owed: 0.0,
             wish: [0.0, 0.0],
             want_slash: -1.0,
@@ -317,6 +340,8 @@ impl Game {
             struck: false,
             arced: false,
             dash_wait: 0.0,
+            poise: 0.0,
+            mercy: 0.0,
         });
         Ok(self.actors.len() - 1)
     }
@@ -379,19 +404,27 @@ impl Game {
         }
         let prey = self.actors.get(self.player).filter(|p| p.alive()).map(|p| p.pos);
         let right = screen_to_world([1.0, 0.0], cam_angle);
+        self.swing_wait -= dt;
+        self.engage(prey);
         let (mut strikes, mut arcs) = (Vec::new(), Vec::new());
         for i in 0..self.actors.len() {
             // what it wants: where to go (length up to 1), to slash, to dash
             let (wish, slash, dash) = if i == self.player {
                 (self.wish, self.want_slash >= 0.0, self.want_dash >= 0.0)
             } else {
-                think(&mut self.actors[i], prey, right, dt)
+                let wants = think(&mut self.actors[i], prey, right, if i % 2 == 0 { 1.0 } else { -1.0 }, self.swing_wait <= 0.0, dt);
+                if wants.1 {
+                    self.swing_wait = SWING_GAP;
+                }
+                wants
             };
             let moving = len(wish) > 0.1;
             let mut dust = false;
             let a = &mut self.actors[i];
             a.state_time += dt;
             a.dash_wait -= dt;
+            a.poise -= dt;
+            a.mercy -= dt;
             a.flash = (a.flash - 4.0 * dt).max(0.0);
             let free = matches!(a.state, State::Idle | State::Run);
             // a dash may also cut short what is left of a swing once it has cut
@@ -421,7 +454,12 @@ impl Game {
                     let ease = (18.0 * dt).min(1.0);
                     a.vel = add(a.vel, mul(sub(mul(wish, a.kind.run), a.vel), ease));
                     if moving {
-                        a.facing = unit(wish, a.facing);
+                        // one who waits in the ring paces sideways with its eyes on the player
+                        let watching = a.brain.as_ref().is_some_and(|b| b.awake && !b.engaged);
+                        a.facing = match (watching, prey) {
+                            (true, Some(prey)) => unit(sub(prey, a.pos), a.facing),
+                            _ => unit(wish, a.facing),
+                        };
                     }
                     a.enter(if moving { State::Run } else { State::Idle });
                 }
@@ -497,6 +535,28 @@ impl Game {
         }
     }
 
+    /// Chooses who fights: the `FRONT` nearest enemies that are awake close with the player and keep at it until
+    /// they fall or lose them; when one falls the nearest of those waiting takes its place.
+    fn engage(&mut self, prey: Option<V>) {
+        let mut front = 0;
+        for a in &mut self.actors {
+            let alive = a.alive();
+            if let Some(b) = &mut a.brain {
+                b.engaged &= alive && b.awake && prey.is_some();
+                front += b.engaged as usize;
+            }
+        }
+        let Some(prey) = prey else { return };
+        while front < FRONT {
+            let waiting = self.actors.iter().enumerate().filter(|(_, a)| a.alive() && a.brain.as_ref().is_some_and(|b| b.awake && !b.engaged));
+            let Some((i, _)) = waiting.min_by(|a, b| len(sub(a.1.pos, prey)).total_cmp(&len(sub(b.1.pos, prey)))) else { break };
+            if let Some(b) = &mut self.actors[i].brain {
+                b.engaged = true;
+            }
+            front += 1;
+        }
+    }
+
     /// Turns a player who is starting a swing toward an enemy that is near and roughly ahead, so a swing with
     /// the keyboard's eight directions still lands.
     fn aim(&mut self, i: usize) {
@@ -538,7 +598,7 @@ impl Game {
         for j in 0..self.actors.len() {
             let v = &self.actors[j];
             // a dash goes through swords
-            if j == i || v.team == team || !v.alive() || v.state == State::Dash || !overlap(v.z(), arc.z) {
+            if j == i || v.team == team || !v.alive() || v.state == State::Dash || v.mercy > 0.0 || !overlap(v.z(), arc.z) {
                 continue;
             }
             if arc.hits_circle(v.pos, v.kind.radius) {
@@ -564,20 +624,33 @@ impl Game {
     fn hit(&mut self, scene: &mut Scene, by: usize, on: usize) {
         let (from, face, kind) = (self.actors[by].pos, self.actors[by].facing, self.actors[by].kind);
         let v = &mut self.actors[on];
+        let died = v.health <= kind.damage;
+        // someone with poise left takes the hit standing: it hurts, it shoves, it does not stop what they are doing
+        let stagger = died || v.poise <= 0.0;
         // a swing that is cut short never cuts: if its arc is already in the air (it is thrown ARC_LEAD early), take
         // it back
-        if let (true, Some(slash)) = (v.state == State::Slash && v.arced && !v.struck, self.kinds[0]) {
+        if let (true, true, Some(slash)) = (stagger, v.state == State::Slash && v.arced && !v.struck, self.kinds[0]) {
             let at = v.pos;
             scene.effects.particles.retain(|p| !(p.kind == slash && p.age <= ARC_LEAD + 2.0 * TICK && len(sub(p.pos, at)) < 48.0));
         }
         let away = unit(sub(v.pos, from), face);
         v.health = (v.health - kind.damage).max(0.0);
-        let died = v.health <= 0.0;
-        v.vel = mul(away, kind.knockback);
         v.flash = 1.0;
-        v.struck = true;
-        v.state = if died { State::Dead } else { State::Hurt };
-        v.state_time = 0.0;
+        v.mercy = v.kind.mercy;
+        if stagger {
+            v.vel = mul(away, kind.knockback);
+            v.struck = true;
+            v.state = if died { State::Dead } else { State::Hurt };
+            v.state_time = 0.0;
+            v.poise = v.kind.poise;
+        } else {
+            v.vel = add(v.vel, mul(away, kind.knockback * SHOVE));
+        }
+        if let Some(brain) = &mut v.brain {
+            // a cut wakes whoever it lands on, and they answer it soon
+            brain.awake = true;
+            brain.wait = brain.wait.min(0.2);
+        }
         let at = v.pos;
         self.stop = self.stop.max(if died { KILL_STOP } else { HIT_STOP });
         scene.shake.kick(if died { 4.0 } else { 2.0 });
@@ -633,8 +706,9 @@ impl Game {
 }
 
 /// An enemy's thoughts for one tick: where to go, and whether to swing.
-/// `right` is the world direction that is to the right on screen.
-fn think(a: &mut Actor, prey: Option<V>, right: V, dt: f32) -> (V, bool, bool) {
+/// `right` is the world direction that is to the right on screen. `round` is 1 or -1: which way it circles while
+/// it waits its turn. `may_swing`: no other enemy has only just started a swing.
+fn think(a: &mut Actor, prey: Option<V>, right: V, round: f32, may_swing: bool, dt: f32) -> (V, bool, bool) {
     let still = ([0.0, 0.0], false, false);
     let (reach, state) = (a.kind.reach, a.state);
     let Some(brain) = &mut a.brain else { return still };
@@ -644,10 +718,25 @@ fn think(a: &mut Actor, prey: Option<V>, right: V, dt: f32) -> (V, bool, bool) {
     let Some(prey) = prey else { return still };
     let d = sub(prey, a.pos);
     let far = len(d);
-    if far > brain.aggro || !matches!(state, State::Idle | State::Run) {
+    if far > brain.aggro * if brain.awake { 3.0 } else { 1.0 } {
+        brain.awake = false;
+        return still;
+    }
+    brain.awake = true;
+    if !matches!(state, State::Idle | State::Run) {
         return still;
     }
     let toward = unit(d, a.facing);
+    if !brain.engaged {
+        // not its turn: it keeps its distance and paces round the fight, sword toward the player
+        let across = [-toward[1] * round, toward[0] * round];
+        let go = add(mul(toward, ((far - RING) / 12.0).clamp(-1.0, 1.0)), mul(across, 0.45));
+        if far < RING + 30.0 {
+            // slower than a run
+            return (mul(go, 0.45 / len(go).max(0.45)), false, false);
+        }
+        return (unit(go, toward), false, false);
+    }
     // It makes for the player's side, as the picture shows them, whichever side it is on already: two fighters one
     // above the other on screen hide each other, side by side both can be seen. If it cannot find that place within
     // half a second of being in reach, where it stands will do.
@@ -659,7 +748,7 @@ fn think(a: &mut Actor, prey: Option<V>, right: V, dt: f32) -> (V, bool, bool) {
     }
     // in place: stand, face them, and swing when rested
     a.facing = toward;
-    if brain.wait <= 0.0 {
+    if brain.wait <= 0.0 && may_swing {
         brain.wait = brain.rest;
         return (toward, true, false);
     }
@@ -692,7 +781,7 @@ impl Auto {
         Auto { route, next: 0, frames: 0, marks: Vec::new(), after: 0, nearest: f32::MAX, stuck: 0, close: 0 }
     }
 
-    /// The route is walked and a few seconds have gone by since.
+    /// The route is walked, or the player has fallen, and a few seconds have gone by since.
     pub fn done(&self) -> bool {
         self.after > 240
     }
@@ -704,7 +793,16 @@ impl Auto {
         let go = |to: V| world_to_screen(unit(sub(to, pos), [0.0, 0.0]), cam_angle);
         let mut input = Input::default();
         let foe = game.actors.iter().filter(|a| a.alive() && a.team != team).map(|a| (len(sub(a.pos, pos)), a.pos)).min_by(|a, b| a.0.total_cmp(&b.0));
+        // a sword held back within reach of it: the warning before an enemy's cut
+        let threat = game.actors.iter().find(|a| {
+            a.alive() && a.team != team && a.state == State::Slash && !a.struck && a.state_time > a.kind.hold * 0.5 && len(sub(a.pos, pos)) < a.kind.reach + a.kind.radius + 14.0
+        });
         if !p.alive() {
+            self.after += 1;
+        } else if let Some(at) = threat.map(|a| a.pos) {
+            // get out from under it: dash away if a dash is to be had, walk away if not
+            input.mv = world_to_screen(unit(sub(pos, at), [1.0, 0.0]), cam_angle);
+            input.dash = true;
         } else if let Some((far, at)) = foe.filter(|f| f.0 < 80.0) {
             // close with them from the side they are on, as the picture shows it (a foe straight above or below
             // is half hidden), and keep swinging; after a second in reach, swing from wherever it stands
@@ -753,7 +851,9 @@ impl Auto {
         for (frame, what) in &self.marks {
             println!("frame {frame}: {what}");
         }
-        if !self.done() && !cut {
+        if !cut && self.next < self.route.len() && self.done() {
+            println!("note: the stand-in player fell after {} frames with {} of {} stops reached", self.frames, self.next, self.route.len());
+        } else if !self.done() && !cut {
             println!("note: the stand-in player stopped after {} frames with {} of {} stops reached", self.frames, self.next, self.route.len());
         }
     }
@@ -1023,7 +1123,7 @@ impl Script {
                     let died = game.events.iter().filter(|e| matches!(e.what, What::Hit { on, died: true, .. } if on == self.dummy)).count();
                     self.check(
                         "an enemy dies at zero health",
-                        d.state == State::Dead && d.health == 0.0 && hits == 3 && died == 1 && !scene.pushers.iter().any(|q| q.pos == d.pos),
+                        d.state == State::Dead && d.health == 0.0 && hits == (BANDIT.health / SWORDSMAN.damage).ceil() as usize && died == 1 && !scene.pushers.iter().any(|q| q.pos == d.pos),
                         format!("{hits} hits of {} on {} health: health {}, state {:?}", SWORDSMAN.damage, BANDIT.health, d.health, d.state),
                     );
                     self.next();

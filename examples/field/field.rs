@@ -284,7 +284,16 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
 
     let on_path = |y: f32| [meadow.path_x(y), y];
     let player = on_path(1560.0);
-    let bandits = vec![[yard[0] - 70.0, yard[1] + 70.0], [yard[0] + 76.0, yard[1] + 40.0], [yard[0] + 8.0, yard[1] - 10.0], [gate[0] + 44.0, gate[1] + 130.0]];
+    // two keep the path below the gate, five wait in the yard
+    let bandits = vec![
+        [gate[0] + 44.0, gate[1] + 130.0],
+        [gate[0] - 38.0, gate[1] + 150.0],
+        [yard[0] - 70.0, yard[1] + 70.0],
+        [yard[0] + 76.0, yard[1] + 40.0],
+        [yard[0] + 8.0, yard[1] - 10.0],
+        [yard[0] - 96.0, yard[1] - 30.0],
+        [yard[0] + 100.0, yard[1] - 50.0],
+    ];
     // The stand-in player's walk starts with a wade through the thickest grass near by, so that can be looked
     // at: the middle of the 112 px square north of it with the most tufts and no thin corner, clear of the path
     // and of anything that would hide the player or stand in the way.

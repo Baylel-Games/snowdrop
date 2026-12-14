@@ -8,7 +8,7 @@ The engine is a library (`src/lib.rs`): drawing, wind, flat sprites, particles, 
 benchmark to run a scene with. It knows no game. `src/main.rs` is its own viewer, the city.
 
 A small game built on it is an example, `examples/field`: a windy meadow at dusk where a swordsman
-walks a path through a torii to a shrine and fights the bandits waiting there. It is a prototype to judge the feel
+walks a path through a torii to a shrine and fights the seven bandits waiting there. It is a prototype to judge the feel
 by, not a game: one scene, no sound, no menus, no health bar.
 
 ![wading through thick grass](docs/field-1.png)
@@ -133,9 +133,12 @@ has no wind).
 - The field was built without anyone playing it: everything about its feel (run speed, slash timing, hit-stop,
   shake, knockback, wind, how dangerous the bandits are) was set from still pictures and numbers, and has been
   played only briefly since. None of it is tuned by hand yet.
-- The bandits are easy: one that is hit is staggered until the next hit lands (the stand-in player is never hit),
-  they walk straight to their place beside the player with no path-finding, and there are only four. There is no sound, no health bar (the title bar has the number), no
-  win or lose screen: dying or R starts the scene again.
+- The bandits fight back but are simple: two close with the player while the rest pace round the fight, their cuts
+  come one after another, and a bandit that has been staggered takes the next hits standing and swings through
+  them. A stand-in player that never dodges dies in the yard; one that dashes away from every raised sword is
+  never hit, so the balance for a person at the keys is a guess. They walk straight to their place with no
+  path-finding, there is one kind of bandit, no sound, no health bar (the title bar has the number), no win or
+  lose screen: dying or R starts the scene again.
 - A character directly behind another, or behind a tree, the torii, the shrine or a lantern, is hidden; nothing
   fades or outlines them. The trodden hollow follows a fighter at once and springs back at once behind them: there
   is no trail. How it and the wind in thick grass look in motion has not been seen.
