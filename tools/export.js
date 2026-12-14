@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// Turns the objects of a sprite-stack viewer page (the sprite-stack-object skill's output) into files the engine loads.
+// Turns the objects of sprite-stack viewer pages (the sprite-stack-object skill's output) into files the engine loads.
 //
-//   node tools/export.js [viewer.html] [outDir]
+//   node tools/export.js [--out DIR] [page1.html page2.html ...]
 //
-// Writes into outDir (default: assets):
-//   objects.json          one entry per object: sizes, paints, parts, animation
+// With no page it reads the skill's example page. Several pages are merged into one objects.json, in the order given;
+// an object id may appear only once. (The older form, node tools/export.js viewer.html outDir, still works.)
+//
+// Writes into DIR (default: assets):
+//   objects.json          one entry per object: sizes, paints, parts, animation, and "sway" and "solid" when the page gives them
 //   sheets/*.png          the slice sheets exactly as the skill draws them: one row of slices, ground slice on the left
 //   ref/<id>-<n>.png      the object drawn by the page's own JavaScript renderer, for comparing with the engine
 //
@@ -13,18 +16,33 @@
 // Needs only Node (no packages).
 const fs = require("fs"), path = require("path"), zlib = require("zlib"), os = require("os");
 
-const file = process.argv[2] || path.join(os.homedir(), ".claude/skills/sprite-stack-object/examples/sprite-stack-viewer.html");
-const outDir = process.argv[3] || "assets";
+const files = [];
+let outDir = "assets";
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i];
+  if (a === "--out") {
+    outDir = process.argv[++i];
+    if (!outDir) { console.error("--out needs a folder"); process.exit(2); }
+  }
+  else if (/\.html?$/i.test(a)) files.push(a);
+  else if (i === process.argv.length - 1 && files.length === 1 && !a.startsWith("-")) outDir = a;   // the older form: viewer.html outDir
+  else { console.error("usage: node tools/export.js [--out DIR] [page1.html page2.html ...]   (did not understand " + a + ")"); process.exit(2); }
+}
+if (!files.length) files.push(path.join(os.homedir(), ".claude/skills/sprite-stack-object/examples/sprite-stack-viewer.html"));
 const RATE = 120, BG = [26, 31, 39];
 // the views the reference pictures are taken from: turn in degrees, time in seconds
 const REFS = [{ turn: 35, t: 1.3 }, { turn: 200, t: 2.7 }, { turn: 0, t: 0 }];
 
-const html = fs.readFileSync(file, "utf8").split("\r").join("");
-const core = html.split("//CORE-START")[1].split("//CORE-END")[0];
-const objText = (html.split("var OBJECTS = [")[1] || "").split("\n];")[0];
-const C = new Function(core + "\nreturn { set: function (w, h, c, v) { W = w; H = h; COUNT = c; VIEW = v; }," +
-  " height: function (b) { HEIGHT = b; }, prepareSheet: prepareSheet, blinkStack: blinkStack, frameOf: frameOf," +
-  " lightStack: lightStack, drawSlice: drawSlice, drawStack: drawStack, outlineStack: outlineStack, OBJECTS: [" + objText + "\n] };")();
+// Each page brings its own copy of the skill's renderer and its own build functions, so each is loaded on its own.
+function loadPage(file) {
+  const html = fs.readFileSync(file, "utf8").split("\r").join("");
+  if (!html.includes("//CORE-START") || !html.includes("var OBJECTS = [")) throw new Error(file + ": not a sprite-stack viewer page");
+  const core = html.split("//CORE-START")[1].split("//CORE-END")[0];
+  const objText = (html.split("var OBJECTS = [")[1] || "").split("\n];")[0];
+  return new Function(core + "\nreturn { set: function (w, h, c, v) { W = w; H = h; COUNT = c; VIEW = v; }," +
+    " height: function (b) { HEIGHT = b; }, prepareSheet: prepareSheet, blinkStack: blinkStack, frameOf: frameOf," +
+    " lightStack: lightStack, drawSlice: drawSlice, drawStack: drawStack, outlineStack: outlineStack, OBJECTS: [" + objText + "\n] };")();
+}
 
 const crcTable = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
 function crc(buf) { let c = -1; for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
@@ -50,13 +68,29 @@ function sample(fn, loop, pick) {
 
 fs.mkdirSync(path.join(outDir, "sheets"), { recursive: true });
 fs.mkdirSync(path.join(outDir, "ref"), { recursive: true });
-const objects = [];
+const objects = [], from = {};
 let sheetCount = 0;
 
+for (const file of files) {
+const C = loadPage(file);
 for (const O of C.OBJECTS) {
+  if (from[O.id]) throw new Error("object id " + O.id + " is in both " + from[O.id] + " and " + file + ": ids must be unique");
+  from[O.id] = file;
   C.set(O.w, O.h, O.count, O.view);
   const entry = { id: O.id, name: O.name, w: O.w, h: O.h, count: O.count, view: O.view, pos: O.pos, shadowSlice: O.shadowSlice,
     lightScale: O.lightScale || 1, maxSpacing: O.maxSpacing, loop: 0, fps: 8, rate: RATE, bob: null, parts: [], paints: [] };
+  // Optional, for the engine alone, and written only when the page gives them (a loader takes sway as 0 and solid as none):
+  //   sway   0 rigid .. 1 bends fully in the wind
+  //   solid  what cannot be walked through, in px around the pivot: a radius, or [halfWidth, halfDepth] for a box
+  if (O.sway !== undefined) {
+    if (typeof O.sway !== "number" || !(O.sway >= 0 && O.sway <= 1)) throw new Error(O.id + ": sway must be a number from 0 to 1");
+    entry.sway = O.sway;
+  }
+  if (O.solid !== undefined) {
+    const ok = v => typeof v === "number" && v > 0 && isFinite(v);
+    if (!(ok(O.solid) || (Array.isArray(O.solid) && O.solid.length === 2 && O.solid.every(ok)))) throw new Error(O.id + ": solid must be a radius or [halfWidth, halfDepth], in px");
+    entry.solid = O.solid;
+  }
 
   O.paints.forEach((paint, pi) => {
     const sheet = C.prepareSheet(O.build(paint), O.w, O.h, O.count);
@@ -108,6 +142,7 @@ for (const O of C.OBJECTS) {
   });
   objects.push(entry);
   console.log(O.id + ": " + entry.paints.length + " paints, " + entry.paints[0].frames.length + " frame(s), " + entry.parts.length + " part(s)");
+}
 }
 
 fs.writeFileSync(path.join(outDir, "objects.json"), JSON.stringify({ refs: REFS, background: BG, objects: objects }));
