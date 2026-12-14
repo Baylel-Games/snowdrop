@@ -11,9 +11,12 @@
 mod arena;
 mod field;
 mod game;
+mod hud;
 
 use game::{Auto, Game, Input, Script};
-use sprite_stack_engine::app::{self, Args, Keys, Play, Setup};
+use hud::{Hud, Screen, Standing};
+use sprite_stack_engine::app::{self, Args, Ask, Keys, Play, Setup};
+use sprite_stack_engine::ui::{Ui, UiInput};
 use sprite_stack_engine::assets::Assets;
 use sprite_stack_engine::level::Level;
 use sprite_stack_engine::scene::Scene;
@@ -47,11 +50,66 @@ enum Pilot {
 struct Fight {
     game: Game,
     pilot: Pilot,
+    hud: Hud,
+    /// Bandits when the fight began, and seconds since the last of them fell.
+    foes_at_start: usize,
+    quiet: f32,
+}
+
+impl Fight {
+    fn new(game: Game, pilot: Pilot, screen: Screen) -> Fight {
+        let foes_at_start = game.actors.iter().filter(|a| a.team != 0).count();
+        Fight { game, pilot, hud: Hud::new(screen), foes_at_start, quiet: 0.0 }
+    }
+
+    fn foes(&self) -> usize {
+        self.game.actors.iter().filter(|a| a.alive() && a.team != 0).count()
+    }
+}
+
+/// The screen the field opens on: the one `--ui` names; otherwise the title the first time a person plays, and
+/// straight into the fight after that and whenever a script plays.
+fn first_screen(args: &Args) -> Screen {
+    static PLAYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let again = PLAYED.swap(true, std::sync::atomic::Ordering::Relaxed);
+    match args.ui.as_deref() {
+        Some("title") => Screen::Title,
+        Some("pause") => Screen::Paused,
+        Some("won") => Screen::Won,
+        Some("lost") => Screen::Lost,
+        _ if again || args.bench || args.script => Screen::Playing,
+        _ => Screen::Title,
+    }
 }
 
 impl Play for Fight {
     fn update(&mut self, scene: &mut Scene, _assets: &Assets, keys: &Keys, cam_angle: f32, dt: f32) {
-        self.game.update(scene, &Input { mv: keys.mv, slash: keys.primary, dash: keys.secondary }, cam_angle, dt);
+        // on the title the field is alive but nobody moves; once the fight is over the keys do nothing
+        if self.hud.screen == Screen::Title {
+            return;
+        }
+        let input = if self.hud.screen == Screen::Playing { Input { mv: keys.mv, slash: keys.primary, dash: keys.secondary } } else { Input { mv: [0.0, 0.0], slash: false, dash: false } };
+        self.game.update(scene, &input, cam_angle, dt);
+        self.quiet = if self.foes() == 0 { self.quiet + dt } else { 0.0 };
+    }
+
+    fn ui(&mut self, ui: &mut Ui, input: &UiInput) -> Ask {
+        let player = self.game.actors.get(self.game.player);
+        let over_for = match player {
+            Some(p) if !p.alive() => Some((false, p.state_time)),
+            _ if self.foes_at_start > 0 && self.foes() == 0 => Some((true, self.quiet)),
+            _ => None,
+        };
+        let now = Standing { health: player.map_or(0.0, |p| (p.health / p.kind.health).clamp(0.0, 1.0)), foes: self.foes(), foes_at_start: self.foes_at_start, over_for };
+        self.hud.draw(ui, input, &now)
+    }
+
+    fn has_menu(&self) -> bool {
+        true
+    }
+
+    fn paused(&self) -> bool {
+        self.hud.screen == Screen::Paused
     }
 
     fn auto(&mut self, scene: &mut Scene, assets: &Assets, cam_angle: f32, dt: f32) {
@@ -82,12 +140,7 @@ impl Play for Fight {
         self.game.focus()
     }
 
-    /// Three seconds after the player has died.
-    fn lost(&self) -> bool {
-        self.game.actors.get(self.game.player).is_some_and(|p| !p.alive() && p.state_time > 3.0)
-    }
-
-    /// There is no health bar yet: the title says how the fight stands.
+    /// The window's title says how the fight stands too.
     fn status(&self) -> String {
         let health = self.game.actors.get(self.game.player).map_or(0.0, |p| p.health);
         let foes = self.game.actors.iter().filter(|a| a.alive() && a.team != 0).count();
@@ -117,13 +170,13 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
                 field::build(assets, 7)?
             };
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
-            let play: Box<dyn Play> = Box::new(Fight { game, pilot: Pilot::Auto(auto) });
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args)));
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         "fight-test" => {
             let (mut scene, arena) = arena::build(assets, 7)?;
             let (game, dummy) = Game::fight_test(assets, &mut scene, &arena)?;
-            let play: Box<dyn Play> = Box::new(Fight { game, pilot: Pilot::Test(Script::new(&arena, dummy)) });
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Test(Script::new(&arena, dummy)), Screen::Playing));
             Ok(Setup { play: Some(play), ..Setup::new(scene) })
         }
         other => Err(format!("unknown scene {other}: there are field and fight-test")),

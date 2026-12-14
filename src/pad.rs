@@ -16,11 +16,16 @@ pub struct PadState {
     pub primary: bool,
     pub secondary: bool,
     pub restart: bool,
+    /// For menus: the d-pad or the left stick was pushed up or down since the last frame.
+    pub up: bool,
+    pub down: bool,
 }
 
 pub struct Pads {
     /// `None` where the system has no way to read pads; then every state is empty.
     gilrs: Option<Gilrs>,
+    /// Which way the left stick was pushed last frame: -1 up, 1 down, 0 neither.
+    pushed: i32,
 }
 
 /// A stick is never quite at rest: this much of its travel counts as none.
@@ -32,7 +37,7 @@ fn eased(v: f32) -> f32 {
 
 impl Pads {
     pub fn new() -> Pads {
-        Pads { gilrs: Gilrs::new().ok() }
+        Pads { gilrs: Gilrs::new().ok(), pushed: 0 }
     }
 
     pub fn poll(&mut self) -> PadState {
@@ -44,6 +49,8 @@ impl Pads {
                     Button::South | Button::West | Button::RightTrigger2 => s.primary = true,
                     Button::East | Button::RightTrigger | Button::LeftTrigger => s.secondary = true,
                     Button::Start => s.restart = true,
+                    Button::DPadUp => s.up = true,
+                    Button::DPadDown => s.down = true,
                     _ => {}
                 }
             }
@@ -56,6 +63,12 @@ impl Pads {
             s.tilt += eased(pad.value(Axis::RightStickY));
         }
         s.mv = [s.mv[0].clamp(-1.0, 1.0), s.mv[1].clamp(-1.0, 1.0)];
+        let pushed = if s.mv[1] < -0.6 { -1 } else if s.mv[1] > 0.6 { 1 } else if s.mv[1].abs() < 0.3 { 0 } else { self.pushed };
+        if pushed != self.pushed {
+            s.up |= pushed == -1;
+            s.down |= pushed == 1;
+            self.pushed = pushed;
+        }
         s.spin = s.spin.clamp(-1.0, 1.0);
         s.tilt = s.tilt.clamp(-1.0, 1.0);
         s

@@ -8,6 +8,7 @@
 //! - `files`: reads from the disk, or from one pack in memory (what a browser build carries).
 //! - `level`: a scene's still objects, ground and wind as a JSON file, with named places and walls for a game.
 //! - `pad`: gamepads.
+//! - `ui`: rectangles, bars, text and menus in the picture's own pixels.
 //! - `app`: a window, an off-screen benchmark and the picture comparison, to run a scene with.
 //!
 //! The engine knows no game. `src/main.rs` is its own viewer (the city and two test scenes); `examples/field` is
@@ -23,3 +24,4 @@ pub mod pad;
 pub mod render;
 pub mod scene;
 pub mod sprites;
+pub mod ui;

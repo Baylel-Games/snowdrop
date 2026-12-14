@@ -9,7 +9,7 @@ benchmark to run a scene with. It knows no game. `src/main.rs` is its own viewer
 
 A small game built on it is an example, `examples/field`: a windy meadow at dusk where a swordsman
 walks a path through a torii to a shrine and fights the seven bandits waiting there. It is a prototype to judge the feel
-by, not a game: one scene, no sound, no menus, no health bar.
+by, not a game: one scene and no sound.
 
 ![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)
@@ -77,10 +77,16 @@ stops the script early and reports only the checks it got to (`--shot-frame N` s
   http://localhost:8080. Setup once: `rustup target add wasm32-unknown-unknown` and `cargo install
   wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. Assets and levels travel in one pack
   (`src/files.rs`). `?day=0&rain=1` after the address sets flags. Seen running in one Chromium browser.
+- **UI layer.** `src/ui.rs` draws rectangles, bars and text (a built-in 5 x 7 font) in the picture's own pixels, in
+  one pass over the finished picture, and has a `Menu` that keys, mouse and gamepad work. A game fills it each
+  frame in `Play::ui` and can ask to restart or quit. The field uses it for a health bar, a mark for each
+  bandit, and title, pause (Esc), won and lost screens (`examples/field/hud.rs`); `--ui title|pause|won|lost`
+  shows one for a picture. The menus have been seen in still pictures only, not worked by hand.
 - **Object grid.** Still objects are kept in 96 px squares, so a frame looks only at the squares in view. The
   picture is identical; on the field it makes no measurable difference, since nearly all the time there goes to
   writing 120,000 slices. Larger worlds have not been timed.
 
+![the pause screen](docs/ui-pause.png)
 ![night at the shrine](docs/field-night.png)
 ![rain and fog at dawn](docs/field-rain.png)
 
@@ -167,8 +173,8 @@ has no wind).
   come one after another, and a bandit that has been staggered takes the next hits standing and swings through
   them. A stand-in player that never dodges dies in the yard; one that dashes away from every raised sword is
   never hit, so the balance for a person at the keys is a guess. They walk straight to their place with no
-  path-finding, there is one kind of bandit, no sound, no health bar (the title bar has the number), no win or
-  lose screen: dying or R starts the scene again.
+  path-finding, there is one kind of bandit, no sound. There is no options screen and no key rebinding, and the font has
+  only the letters from space to ~.
 - Whatever stands in front of a fighter (a tree, the torii, the shrine, a lantern) is drawn with most of its pixels
   left out over the fighter's body, so they show through a dotted window; how that looks in motion has not been
   seen. A character directly behind another character is still hidden. The trodden hollow follows a fighter at

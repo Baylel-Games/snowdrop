@@ -187,6 +187,8 @@ pub struct Renderer {
     targets: Targets,
     /// Whether the last frame had an effects pass.
     fx_drawn: bool,
+    /// The UI: its pipeline, the font, the quads and how many there is room for and how many to draw.
+    ui: (wgpu::RenderPipeline, wgpu::BindGroup, wgpu::Buffer, usize, usize),
     /// Timestamp queries around the passes, when the adapter has them.
     timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
     pub max_size: u32,
@@ -440,6 +442,67 @@ impl Renderer {
             let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: PASSES as u64 * 16, usage, mapped_at_creation: false });
             (set, buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ))
         });
+        let ui = {
+            let (w, h) = crate::ui::FONT_SIZE;
+            let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+            let font = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("font"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &font, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &crate::ui::font_picture(),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+                extent,
+            );
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ui"),
+                entries: &[uniform_entry(), tex_entry(1, wgpu::TextureSampleType::Float { filterable: false })],
+            });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ui"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font.create_view(&Default::default())) },
+                ],
+            });
+            let module = device.create_shader_module(wgpu::include_wgsl!("shaders/ui.wgsl"));
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ui"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ui"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::ui::UiQuad>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: COLOUR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (pipeline, bind, Self::ui_buffer(&device, 1024), 1024, 0)
+        };
         let layouts = [lamps_layout, spread_layout, light_layout, blit_layout];
         let targets = Self::targets(&device, &layouts, &globals, &samplers, size);
         Ok(Renderer {
@@ -465,9 +528,29 @@ impl Renderer {
             samplers,
             targets,
             fx_drawn: false,
+            ui,
             timing,
             max_size,
         })
+    }
+
+    fn ui_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui"),
+            size: (capacity * std::mem::size_of::<crate::ui::UiQuad>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// The UI every frame from now on is drawn with, over the finished picture; an empty list for none.
+    pub fn set_ui(&mut self, quads: &[crate::ui::UiQuad]) {
+        if quads.len() > self.ui.3 {
+            self.ui.3 = quads.len().next_power_of_two();
+            self.ui.2 = Self::ui_buffer(&self.device, self.ui.3);
+        }
+        self.queue.write_buffer(&self.ui.2, 0, bytemuck::cast_slice(quads));
+        self.ui.4 = quads.len();
     }
 
     fn sprite_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -624,6 +707,25 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if self.ui.4 > 0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.picture_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.ui.0);
+            pass.set_bind_group(0, &self.ui.1, &[]);
+            pass.set_vertex_buffer(0, self.ui.2.slice(..));
+            pass.draw(0..4, 0..self.ui.4 as u32);
         }
         if let (Some((view, smooth)), Some(blit)) = (window, &self.blit) {
             let mut pass = colour_pass(&mut encoder, view, &None, 0);

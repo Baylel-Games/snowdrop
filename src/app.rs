@@ -7,6 +7,7 @@ use crate::pad::Pads;
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::scene::{Camera, Options, Scene};
 use crate::sprites;
+use crate::ui::{Ui, UiInput};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use web_time::Instant;
 use winit::{
@@ -50,6 +51,7 @@ pub const OPTIONS: &str = "\
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
   --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
+  --ui NAME         field: show this screen from the start, for pictures: title, pause, won or lost
   --pack FILE       write the assets and levels/ into one file for a browser build (see tools/build-web.js)
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
@@ -94,6 +96,8 @@ pub struct Args {
     pub turn: f32,
     pub tilt: Option<f32>,
     pub day: Option<f32>,
+    /// `--ui NAME`: the screen a game should show from the start (its business which there are), for pictures.
+    pub ui: Option<String>,
     pub rain: Option<f32>,
     pub fog: Option<f32>,
     pub frames: Option<usize>,
@@ -135,6 +139,7 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
         turn: 0.0,
         tilt: None,
         day: None,
+        ui: None,
         rain: None,
         fog: None,
         frames: None,
@@ -182,6 +187,7 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
             }
             "--sprites" => a.sprites = Some(PathBuf::from(value("--sprites")?)),
             "--assets" => a.assets = PathBuf::from(value("--assets")?),
+            "--ui" => a.ui = Some(value("--ui")?),
             "--pack" => a.pack = Some(PathBuf::from(value("--pack")?)),
             "--level" => a.level = Some(PathBuf::from(value("--level")?)),
             "--save-level" => a.save_level = Some(PathBuf::from(value("--save-level")?)),
@@ -209,6 +215,16 @@ pub struct Keys {
 }
 
 /// A game that runs in a scene. The window gives it the keys; `--bench` and `--script` let it play itself.
+/// What a game's UI asks of the program.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ask {
+    Nothing,
+    /// Build the scene and the game afresh.
+    Restart,
+    /// Close the window.
+    Quit,
+}
+
 pub trait Play {
     /// One frame with a person at the keys.
     fn update(&mut self, scene: &mut Scene, assets: &Assets, keys: &Keys, cam_angle: f32, dt: f32);
@@ -223,6 +239,19 @@ pub trait Play {
     fn focus(&self) -> [f32; 2];
     /// The game is lost and should start again.
     fn lost(&self) -> bool {
+        false
+    }
+    /// Draws the game's UI for this frame (health, menus) and takes what was pressed in it. Called every frame
+    /// after `update`, also while paused.
+    fn ui(&mut self, _ui: &mut Ui, _input: &UiInput) -> Ask {
+        Ask::Nothing
+    }
+    /// The game has menus of its own: Escape and a gamepad's Start go to `ui` as `back` and do not quit or restart.
+    fn has_menu(&self) -> bool {
+        false
+    }
+    /// Everything stands still: the scene is not stepped and `update` is not called.
+    fn paused(&self) -> bool {
         false
     }
     /// How the game stands, for the window's title.
@@ -385,6 +414,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let warm = 20.min(frames / 2);
     let mut follower = scene.focus;
     let mut played = Vec::new();
+    let mut ui = Ui::default();
     let mut instances: Vec<Instance> = Vec::new();
     let (mut solid, mut effects): (Vec<SpriteInstance>, Vec<SpriteInstance>) = (Vec::new(), Vec::new());
     let (mut build, mut send, mut total, mut seen, mut drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -418,6 +448,11 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         let in_view = scene.emit(assets, &cam, &opts, &mut instances);
         let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
         let t1 = Instant::now();
+        if let Some(play) = &mut play {
+            ui.clear(cam.view);
+            play.ui(&mut ui, &UiInput::default());
+            renderer.set_ui(&ui.quads);
+        }
         renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
         let t_sent = Instant::now();
         renderer.wait();
@@ -552,6 +587,13 @@ struct Demo {
     /// Primary, secondary and start again were pressed since the last frame.
     pressed: [bool; 3],
     pads: Pads,
+    ui: Ui,
+    /// What was pressed for the UI since the last frame.
+    ui_in: UiInput,
+    /// Where the mouse is in the window, in screen px.
+    cursor: Option<[f32; 2]>,
+    /// The game asked to close the window.
+    quit: bool,
     instances: Vec<Instance>,
     solid: Vec<SpriteInstance>,
     effects: Vec<SpriteInstance>,
@@ -646,6 +688,10 @@ impl App<'_> {
             keep_in,
             pressed: [false; 3],
             pads: Pads::new(),
+            ui: Ui::default(),
+            ui_in: UiInput::default(),
+            cursor: None,
+            quit: false,
             instances: Vec::new(),
             solid: Vec::new(),
             effects: Vec::new(),
@@ -671,7 +717,9 @@ impl Demo {
         // the script counts frames of 1/60 s, however fast the window really draws them
         let dt = if self.script { 1.0 / 60.0 } else { (now - self.last).as_secs_f32().min(0.1) };
         self.last = now;
-        self.scene.update(dt);
+        let frozen = !self.script && self.play.as_ref().is_some_and(|play| play.paused());
+        let has_menu = !self.script && self.play.as_ref().is_some_and(|play| play.has_menu());
+        self.scene.update(if frozen { 0.0 } else { dt });
 
         // a gamepad does what the keys do, and both may be used at once
         let pad = self.pads.poll();
@@ -682,7 +730,12 @@ impl Demo {
         );
         let spin = (held(KeyCode::KeyE) - held(KeyCode::KeyQ) + pad.spin).clamp(-1.0, 1.0);
         self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
-        self.pressed = [self.pressed[0] || pad.primary, self.pressed[1] || pad.secondary, self.pressed[2] || pad.restart];
+        self.pressed = [self.pressed[0] || pad.primary, self.pressed[1] || pad.secondary, self.pressed[2] || (pad.restart && !has_menu)];
+        let mut ui_in = std::mem::take(&mut self.ui_in);
+        ui_in.up |= pad.up;
+        ui_in.down |= pad.down;
+        ui_in.accept |= pad.primary;
+        ui_in.back |= pad.restart;
         let (squash, spacing) = tilted(self.tilt);
         if self.keys.contains(&KeyCode::KeyN) {
             // a day in ten seconds while N is held
@@ -706,6 +759,7 @@ impl Demo {
             self.angle += spin * 1.5 * dt;
             if self.script {
                 play.auto(&mut self.scene, assets, self.angle, dt);
+            } else if frozen {
             } else {
                 play.update(&mut self.scene, assets, &Keys { mv: [mx, my], primary, secondary }, self.angle, dt);
             }
@@ -738,6 +792,17 @@ impl Demo {
         self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
         let build = t0.elapsed().as_secs_f32() * 1e3;
 
+        // the game's UI, over the picture; the mouse is given in the picture's px
+        if let Some(play) = &mut self.play {
+            ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / self.scale, (c[1] - corner[1]) / self.scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
+            self.ui.clear([w as f32, h as f32]);
+            match play.ui(&mut self.ui, if self.script { &UiInput { up: false, down: false, accept: false, back: false, pointer: None, moved: false, click: false } } else { &ui_in }) {
+                Ask::Restart => self.pressed[2] = true,
+                Ask::Quit => self.quit = true,
+                Ask::Nothing => {}
+            }
+            self.renderer.set_ui(&self.ui.quads);
+        }
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -841,7 +906,15 @@ impl ApplicationHandler for App<'_> {
         let Some(demo) = &mut self.demo else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => demo.pressed[0] = true,
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                demo.pressed[0] = true;
+                demo.ui_in.click = true;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                demo.cursor = Some([position.x as f32, position.y as f32]);
+                demo.ui_in.moved = true;
+            }
+            WindowEvent::CursorLeft { .. } => demo.cursor = None,
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 demo.config.width = size.width;
                 demo.config.height = size.height;
@@ -857,10 +930,23 @@ impl ApplicationHandler for App<'_> {
                     return;
                 }
                 match code {
+                    KeyCode::ArrowUp | KeyCode::KeyW => demo.ui_in.up = true,
+                    KeyCode::ArrowDown | KeyCode::KeyS => demo.ui_in.down = true,
+                    KeyCode::Enter | KeyCode::NumpadEnter => demo.ui_in.accept = true,
+                    _ => {}
+                }
+                match code {
+                    KeyCode::Escape if !demo.script && demo.play.as_ref().is_some_and(|play| play.has_menu()) => demo.ui_in.back = true,
                     KeyCode::Escape => event_loop.exit(),
-                    KeyCode::KeyJ => demo.pressed[0] = true,
+                    KeyCode::KeyJ => {
+                        demo.pressed[0] = true;
+                        demo.ui_in.accept = true;
+                    }
                     KeyCode::KeyR => demo.pressed[2] = true,
-                    KeyCode::Space | KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.play.is_some() => demo.pressed[1] = true,
+                    KeyCode::Space | KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.play.is_some() => {
+                        demo.pressed[1] = true;
+                        demo.ui_in.accept |= code == KeyCode::Space;
+                    }
                     KeyCode::Space => demo.auto = !demo.auto,
                     KeyCode::KeyB => {
                         let w = &mut demo.scene.weather;
@@ -892,6 +978,10 @@ impl ApplicationHandler for App<'_> {
         }
         let Some(demo) = &mut self.demo else { return };
         demo.frame(&self.title, &self.assets, &self.args, self.make);
+        if demo.quit {
+            event_loop.exit();
+            return;
+        }
         if self.args.frames.is_some_and(|n| demo.frame >= n) {
             if let Some(path) = &self.args.shot {
                 let (w, h) = demo.renderer.size();
