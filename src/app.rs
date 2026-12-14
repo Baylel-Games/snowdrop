@@ -3,6 +3,7 @@
 //! something that implements `Play`.
 
 use crate::assets::{self, Assets};
+use crate::pad::Pads;
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_PUSHERS, PASSES};
 use crate::scene::{Camera, Options, Scene};
 use crate::sprites;
@@ -63,6 +64,8 @@ pub const OPTIONS: &str = "\
   --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
 
 Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, L lighting, O outline, Esc quit.
+Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger is the first
+action, B or a bumper the second, Start starts again.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
 Space or Shift act, Q/E turn the camera, which follows the player, R starts again. 1-4, 0, L, O and Esc as above.";
 
@@ -495,6 +498,7 @@ struct Demo {
     keep_in: bool,
     /// Primary, secondary and start again were pressed since the last frame.
     pressed: [bool; 3],
+    pads: Pads,
     instances: Vec<Instance>,
     solid: Vec<SpriteInstance>,
     effects: Vec<SpriteInstance>,
@@ -556,6 +560,7 @@ impl App<'_> {
             play,
             keep_in,
             pressed: [false; 3],
+            pads: Pads::new(),
             instances: Vec::new(),
             solid: Vec::new(),
             effects: Vec::new(),
@@ -583,13 +588,16 @@ impl Demo {
         self.last = now;
         self.scene.update(dt);
 
+        // a gamepad does what the keys do, and both may be used at once
+        let pad = self.pads.poll();
         let held = |k: KeyCode| self.keys.contains(&k) as i32 as f32;
         let (mx, my) = (
-            held(KeyCode::KeyD) + held(KeyCode::ArrowRight) - held(KeyCode::KeyA) - held(KeyCode::ArrowLeft),
-            held(KeyCode::KeyS) + held(KeyCode::ArrowDown) - held(KeyCode::KeyW) - held(KeyCode::ArrowUp),
+            (held(KeyCode::KeyD) + held(KeyCode::ArrowRight) - held(KeyCode::KeyA) - held(KeyCode::ArrowLeft) + pad.mv[0]).clamp(-1.0, 1.0),
+            (held(KeyCode::KeyS) + held(KeyCode::ArrowDown) - held(KeyCode::KeyW) - held(KeyCode::ArrowUp) + pad.mv[1]).clamp(-1.0, 1.0),
         );
-        let spin = held(KeyCode::KeyE) - held(KeyCode::KeyQ);
-        self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG)) * 25.0 * dt).clamp(MIN_TILT, 90.0);
+        let spin = (held(KeyCode::KeyE) - held(KeyCode::KeyQ) + pad.spin).clamp(-1.0, 1.0);
+        self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
+        self.pressed = [self.pressed[0] || pad.primary, self.pressed[1] || pad.secondary, self.pressed[2] || pad.restart];
         let (squash, spacing) = tilted(self.tilt);
         if mx != 0.0 || my != 0.0 || spin != 0.0 {
             self.auto = false;
