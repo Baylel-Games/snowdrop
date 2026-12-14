@@ -19,13 +19,12 @@
 <canvas id="game" tabindex="0"></canvas>
 <div id="load"><div id="what">Loading</div><div id="bar"><div id="fill"></div></div></div>
 <div id="status"></div>
-<a id="back" href="./">All demos</a>
+<a id="back" href="./">About</a>
 <script type="module">
-  // The game is chosen by ?game=field or ?game=drive; that part of the address is taken off again before the game
+  // The game is chosen by ?game=field; that part of the address is taken off again before the game
   // starts, because the game reads what is left as its own options (?day=0.9&rain=1).
   const games = {
     field: "",
-    drive: "Left/right brake and speed up, up/down change lane",
   };
   const query = new URLSearchParams(location.search);
   const game = games[query.get("game")] ? query.get("game") : "field";

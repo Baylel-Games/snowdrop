@@ -228,24 +228,6 @@ pub struct Meadow {
     pub stream: Option<Stream>,
 }
 
-/// A road along a coast at sunset, drawn by the ground shader (`coast_at` in light.wgsl): the road runs along x at
-/// `road`, neon grid land either side of it, and north of `shore` (smaller y) the sea up to a horizon with a striped
-/// sun going down behind far hills. Made for a camera that does not turn and looks from low down.
-#[derive(Clone, Copy)]
-pub struct Coast {
-    /// The y of the road's middle, and half its width.
-    pub road: f32,
-    pub half: f32,
-    /// The land ends here; beyond is sea.
-    pub shore: f32,
-    /// The world y that the horizon stands over on screen.
-    pub horizon: f32,
-    /// How far the sun has gone down: 0 high over the horizon, 1 gone and the stars out.
-    pub set: f32,
-    /// How far the traveller has come, in px: the far hills slide by this, slowly.
-    pub scroll: f32,
-}
-
 /// Running water, drawn by the ground shader (`meadow_at`). It runs along `y`, swinging `swing` px either side
 /// over every `swing_len` px, and is `half` px wide either side of its middle.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -322,7 +304,6 @@ pub struct Scene {
     pub streets: Option<Streets>,
     /// The field scene's ground; `None` everywhere else.
     pub meadow: Option<Meadow>,
-    pub coast: Option<Coast>,
     /// A colour for the whole picture that is not the time of day's: when set it is used in its place.
     pub grade: Option<Sky>,
     pub time: f32,
@@ -467,7 +448,6 @@ impl Scene {
             world,
             streets,
             meadow: None,
-            coast: None,
             grade: None,
             time: 0.0,
             day: None,

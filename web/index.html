@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Snowdrop: a pixel-art game engine for browsers</title>
-<meta name="description" content="Snowdrop is a pixel-art game engine for browsers: sprite-stacked worlds drawn on the GPU with WebGPU. Two demos run right here in the page.">
+<meta name="description" content="Snowdrop is a pixel-art game engine for browsers: sprite-stacked worlds drawn on the GPU with WebGPU. The demo runs right here in the page.">
 <meta property="og:title" content="Snowdrop">
-<meta property="og:description" content="A pixel-art game engine for browsers. Play the demos in the page.">
+<meta property="og:description" content="A pixel-art game engine for browsers. Play the demo in the page.">
 <meta property="og:image" content="img/social.png">
 <link rel="icon" href="img/icon.png">
 <style>
@@ -16,7 +16,7 @@
   .logo { display: block; width: min(520px, 100%); margin: 0 auto 8px; }
   h1 { font-size: 22px; font-weight: 600; text-align: center; margin: 0 0 6px; }
   .lead { text-align: center; color: #a9b3cc; margin: 0 auto 28px; max-width: 620px; }
-  .games { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+  .games { display: grid; grid-template-columns: minmax(280px, 520px); gap: 20px; justify-content: center; }
   a.game { display: block; background: #1c1a2c; border: 1px solid #34304c; border-radius: 10px; overflow: hidden; color: inherit; text-decoration: none; }
   a.game:hover, a.game:focus-visible { border-color: #7cce76; outline: none; }
   a.game img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; image-rendering: pixelated; }
@@ -32,19 +32,15 @@
 <main>
   <img class="logo" src="img/logo.svg" alt="Snowdrop">
   <h1>A pixel-art game engine for browsers</h1>
-  <p class="lead">Worlds built from sprite stacks, drawn on your GPU with WebGPU. The demos below download once and run entirely in this page.</p>
-  <p id="nogpu">This browser does not have WebGPU turned on, so the demos cannot start here. They run in current Chrome and Edge, and in Safari and Firefox versions that have WebGPU.</p>
+  <p class="lead">Worlds built from sprite stacks, drawn on your GPU with WebGPU. The demo below downloads once and runs entirely in this page.</p>
+  <p id="nogpu">This browser does not have WebGPU turned on, so the demo cannot start here. It runs in current Chrome and Edge, and in Safari and Firefox versions that have WebGPU.</p>
   <div class="games">
     <a class="game" href="play.html?game=field">
       <img src="img/field.png" alt="A swordsman fights bandits in a shrine yard">
       <div><h2>The field</h2><p>A windy meadow at dusk. Walk the path to the shrine and fight the bandits waiting there.</p><span class="play">Play</span></div>
     </a>
-    <a class="game" href="play.html?game=drive">
-      <img src="img/drive.png" alt="A pink car on a neon road under a striped sunset">
-      <div><h2>The drive</h2><p>An endless coast road at sunset, seen almost from the side. Cruise until the stars come out.</p><span class="play">Drive</span></div>
-    </a>
   </div>
-  <p class="note">Keyboard, mouse or gamepad. Each demo is about 5 MB. A prototype by Baylel Games.</p>
+  <p class="note">Keyboard, mouse or gamepad. The demo is about 5 MB. A prototype by Baylel Games.</p>
 </main>
 <script>if (!navigator.gpu) document.getElementById("nogpu").style.display = "block";</script>
 </body>

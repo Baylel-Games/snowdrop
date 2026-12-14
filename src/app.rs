@@ -320,12 +320,9 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         blink[n * 2 + 1] = [b.period, b.phase, 0.0, 0.0];
     }
     let (pitch, block) = scene.streets.as_ref().map_or(([1.0, 1.0], [0.0, 0.0]), |s| (s.pitch, s.block));
-    let (ground, ground2) = match (&scene.coast, &scene.meadow) {
-        (Some(c), _) => ([3.0, c.road, c.half, c.horizon], [c.shore, c.set, c.scroll, 0.0]),
-        (None, meadow) => match meadow {
+    let (ground, ground2) = match &scene.meadow {
         Some(m) => ([2.0, m.swing, m.swing_len, m.half], [m.yard[0], m.yard[1], m.yard_r, 0.0]),
         None => ([scene.streets.is_some() as u32 as f32, pitch[0], pitch[1], 0.0], [block[0], block[1], 0.0, 0.0]),
-        },
     };
     let bg = assets.background;
     let wind = &scene.wind;

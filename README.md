@@ -16,7 +16,7 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: two example scenes, no sound yet, tested on one desktop GPU and briefly in one Chromium
+It is a prototype: one example scene, no sound yet, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
 ## In a browser
@@ -33,11 +33,10 @@ The page needs a browser with WebGPU. Assets and levels travel in one pack file 
 ## What is in the repository
 
 The engine is a library (`src/lib.rs`). It knows no game. `src/main.rs` is its own viewer: a city of 10,000
-objects. Two examples are built on it:
+objects. One example game is built on it:
 
 - `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
   the seven bandits waiting there. This is the one the browser build runs.
-- `examples/drive`: an endless coast road at sunset, seen almost from the side.
 
 ![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)
@@ -84,21 +83,6 @@ cargo run --release --example field -- --bench --scene fight-test   # a scripted
 `cargo run --release --example field -- --bench --size 640x360 --frames N --shot f.png --shot-scale 2` saves frame N of that walk; the frame
 numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
 stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
-
-## The drive
-
-`cargo run --release --example drive`: a coast road at sunset, seen from 14 degrees above the ground, which is
-almost a side view. The road has no end; left/right brake and speed up, up/down change lane, the sun sets over
-150 seconds and comes back (`--day X` holds it, 0 high to 0.99 night).
-
-![the drive at sunset](docs/drive-sunset.png)
-![the drive at night](docs/drive-night.png)
-
-The sky, striped sun, far hills, sea, road and neon grid are one ground kind in the light shader (`Scene::coast`);
-`Scene::grade` gives the picture its colours in place of the time of day. The car, palms, lamps, signs, bust
-and rail are in `art/drive-objects.html`. It has been seen in still pictures only: nobody has watched it move.
-Cars do not collide (the car is only held behind one in its lane), the sky assumes a camera that does not turn,
-and the lamps throw little light on the dark road.
 
 ## Levels, weather, gamepad, browser
 
