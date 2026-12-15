@@ -360,3 +360,68 @@ fn stale_temporary_files_are_ignored() {
         progress(1)
     );
 }
+
+fn unreadable(store: &SaveStore, n: u32) -> PathBuf {
+    store
+        .directory()
+        .join(format!("progress.unreadable-{n}.json"))
+}
+
+#[test]
+fn changed_fields_without_a_new_schema_do_not_lose_progress() {
+    #[derive(Serialize, Deserialize)]
+    struct Renamed {
+        zone: String,
+    }
+    let dir = TestDirectory::new();
+    let store = dir.store();
+    store.save(&progress(1), 1).unwrap();
+    store.save(&progress(2), 1).unwrap();
+    let (newest, older) = (
+        fs::read(primary(&store)).unwrap(),
+        fs::read(backup(&store)).unwrap(),
+    );
+    let new = Renamed { zone: "cove".into() };
+    store.save(&new, 1).unwrap();
+    assert_eq!(fs::read(unreadable(&store, 1)).unwrap(), newest);
+    assert_eq!(fs::read(backup(&store)).unwrap(), older);
+    // the second save needs the backup's place
+    store.save(&new, 1).unwrap();
+    assert_eq!(fs::read(unreadable(&store, 2)).unwrap(), older);
+    store.save(&new, 1).unwrap();
+    assert!(!unreadable(&store, 3).exists());
+}
+
+#[test]
+fn unreadable_copies_are_limited_and_not_repeated() {
+    let dir = TestDirectory::new();
+    let store = dir.store();
+    store.save(&progress(1), 1).unwrap();
+    for n in [1, 1, 2, 3, 4, 5, 6, 7] {
+        fs::write(primary(&store), format!("broken {n}")).unwrap();
+        store.save(&progress(n), 1).unwrap();
+    }
+    for (n, text) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 7)] {
+        assert_eq!(
+            fs::read_to_string(unreadable(&store, n)).unwrap(),
+            format!("broken {text}")
+        );
+    }
+    assert!(!unreadable(&store, 6).exists());
+    store.delete().unwrap();
+    assert_eq!(fs::read_dir(store.directory()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_stops_the_save() {
+    let dir = TestDirectory::new();
+    let store = dir.store();
+    store.save(&progress(1), 1).unwrap();
+    fs::write(primary(&store), b"broken").unwrap();
+    fs::create_dir(unreadable(&store, 1)).unwrap();
+    assert!(matches!(
+        store.save(&progress(2), 1),
+        Err(SaveError::Io { .. })
+    ));
+    assert_eq!(fs::read(primary(&store)).unwrap(), b"broken");
+}

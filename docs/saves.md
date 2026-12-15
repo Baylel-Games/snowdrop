@@ -1,6 +1,6 @@
-# Native Save Storage
+# Saves
 
-Native games can store game-defined snapshots with `snowdrop::save::SaveStore`.
+Games can store game-defined snapshots with `snowdrop::save::SaveStore`.
 The store uses Serde and JSON and adds no dependencies. It is separate from `level`,
 which stores authored scene layouts rather than a player's progress.
 
@@ -47,6 +47,22 @@ menu action. Do not rely on a normal shutdown occurring. Calls are synchronous;
 for large snapshots, serialize/write away from the frame loop with one coordinated
 writer. This version has no background worker or autosave scheduler.
 
+## In a browser
+
+The same calls work in a browser build. Each file is one entry in the page's local storage, and its
+key is the path: `com.baylel.MyGame/progress.json`. What to know:
+
+- Entries belong to the site's address. Games on one address share the storage, so give each its own
+  game id. Moving a game to another address leaves its saves behind.
+- Browsers allow about 5 MB for a site, and the backup counts too. A full store fails the save with
+  `SaveError::Io` and leaves the earlier progress as it was.
+- `SaveStore::new` returns `SaveError::DirectoryUnavailable` when the visitor has blocked site data.
+  Let the game run without saving then.
+- Progress goes when the visitor clears site data or closes a private window, and the browser may
+  clear it by itself on a site that is not visited for a while.
+- Two tabs of one game share a slot, and the last to save wins.
+- Save at checkpoints. A closed tab gives a game no reliable last moment to save in.
+
 ## Default locations
 
 `SaveStore::new(game_id)` selects a directory without creating it. The first save
@@ -59,6 +75,7 @@ Do not use platform-reserved filenames (for example `CON` on Windows).
 | macOS | `$HOME/Library/Application Support/<game_id>` |
 | Windows | `%APPDATA%/<game_id>` |
 | Linux | `$XDG_DATA_HOME/<game_id>`, or `$HOME/.local/share/<game_id>` |
+| Browser | local storage keys under `<game_id>/` |
 
 Relative or empty environment paths are ignored. Missing required environment
 values return `SaveError::DirectoryUnavailable`; other native operating systems
@@ -101,9 +118,17 @@ falling back to older progress. Saves also refuse to replace an incompatible
 primary, or an incompatible backup when it is the only potential recovery copy.
 An error never means the game should automatically erase progress.
 
-`delete()` explicitly removes the backup and primary. Missing files are harmless;
+`delete()` explicitly removes the unreadable copies, the backup and the primary. Missing files are harmless;
 other errors are reported. Deletion is not a transaction: if removal fails partway,
 report failure and retry rather than assuming a fresh slot.
+
+### Saves that cannot be read
+
+Before a save replaces a primary or backup that cannot be read as the game's type, it copies that
+file to `progress.unreadable-1.json` (up to `-5`; after that the fifth is replaced). The usual cause
+is not damage: it is a release that changed the fields without raising the schema number, which makes
+good progress look broken. The copy lets a fixed release, or a person, get it back. The store never
+loads these copies itself. If a copy cannot be written, the save stops and changes nothing.
 
 ## Updating a game's schema
 
@@ -122,7 +147,4 @@ filesystem semantics; it does not promise durability through power loss, guarant
 network/cloud filesystem behavior, or detect a valid JSON file whose values were
 manually changed. There is no checksum, encryption or anti-cheat mechanism.
 
-This module is compiled only on non-Wasm targets. Guard native integration with
-`#[cfg(not(target_arch = "wasm32"))]`. It does not change browser behavior or provide
-a browser backend. Games supporting browsers must choose their own persistence
-there. This PR does not migrate any existing game's save files.
+No example game saves anything yet.
