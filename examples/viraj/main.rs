@@ -16,6 +16,8 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
     window::{Window, WindowId},
 };
+#[cfg(not(target_arch = "wasm32"))]
+mod bench;
 mod contact;
 mod crowd;
 mod game;
@@ -128,8 +130,8 @@ impl Display {
     }
 }
 struct App {
-    #[cfg(target_os = "macos")]
-    audio: Option<sound::mac::Output>,
+    #[cfg(not(target_arch = "wasm32"))]
+    audio: Option<sound::Output>,
     nav: navigator::Navigator,
     pads: snowdrop::pad::Pads,
     axis: i8,
@@ -148,8 +150,8 @@ struct App {
 impl App {
     fn new(a: Assets, g: Game) -> Self {
         Self {
-            #[cfg(target_os = "macos")]
-            audio: sound::mac::Output::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            audio: sound::Output::new(),
             nav: Default::default(),
             pads: Default::default(),
             axis: 0,
@@ -351,7 +353,7 @@ impl ApplicationHandler for App {
                 if self.g.turn_demo && self.g.mode == Mode::Finish {
                     self.g.start_turns(&self.assets, self.g.selected);
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(audio) = &mut self.audio {
                     let progress = audio.update(
                         sound::parameters(&self.g),
@@ -398,7 +400,6 @@ impl ApplicationHandler for App {
                                 self.held.insert(KeyW);
                             } else if self.g.time > 0.45 {
                                 println!("Window OK, speed {:.1} m/s", self.g.car.vel.len());
-                                #[cfg(target_os = "macos")]
                                 println!("Audio output available: {}", self.audio.is_some());
                                 el.exit();
                             }
@@ -960,10 +961,24 @@ fn main() {
                 }
             }
         }
-        _ => EventLoop::new()
+        Some("--bench") => {
+            if !bench::run(&a, &mut g) {
+                std::process::exit(1);
+            }
+        }
+        // Only these open a window.
+        None | Some("--smoke") => EventLoop::new()
             .unwrap()
             .run_app(&mut App::new(a, g))
             .unwrap(),
+        Some(other) => {
+            let help = matches!(other, "--help" | "-h");
+            if !help {
+                eprintln!("There is no {other}.");
+            }
+            println!("{}", bench::HELP);
+            std::process::exit(if help { 0 } else { 2 });
+        }
     }
 }
 #[cfg(test)]

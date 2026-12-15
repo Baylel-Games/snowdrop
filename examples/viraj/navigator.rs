@@ -251,8 +251,8 @@ pub fn speak(line: &str) {
         .collect();
     #[cfg(target_arch = "wasm32")]
     crate::web::speak(&samples);
-    #[cfg(target_os = "macos")]
-    crate::sound::mac::speak(samples);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::sound::speak(samples);
 }
 
 #[cfg(test)]

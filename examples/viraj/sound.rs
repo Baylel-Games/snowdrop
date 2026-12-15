@@ -142,7 +142,7 @@ pub fn music_gain(g: &Game) -> f32 {
     };
     mix * (g.music_level as f32 / 100.)
 }
-// The same frame controls drive AudioQueue, Web Audio and reel exports.
+// The same frame controls drive AudioQueue, rodio, Web Audio and reel exports.
 // RPM, road, impact, start note, crowd, sample bank, six loop gains.
 pub const N: usize = 12;
 pub type Params = [f32; N];
@@ -353,14 +353,286 @@ impl Synth {
     }
 }
 
+/// What every desktop output shares: the numbers the game sets each frame, the co-driver's
+/// call and the mix of the two in 48 kHz stereo.
+#[cfg(not(target_arch = "wasm32"))]
+mod mix {
+    use super::{Params, Synth, N};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static PARAMS: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
+    pub fn set(p: Params, voice: f32) {
+        VOICE.store(voice.to_bits(), Relaxed);
+        for (v, f) in PARAMS.iter().zip(p) {
+            v.store(f.to_bits(), Relaxed);
+        }
+    }
+    pub fn params() -> Params {
+        std::array::from_fn(|i| f32::from_bits(PARAMS[i].load(Relaxed)))
+    }
+    /// How far the music steps back for the co-driver, 1 when nobody speaks.
+    pub fn duck() -> f32 {
+        f32::from_bits(DUCK.load(Relaxed))
+    }
+
+    // A single replaceable call, never a backlog of stale instructions.
+    static CALL: std::sync::Mutex<Option<Vec<f32>>> = std::sync::Mutex::new(None);
+    static VOICE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+    static DUCK: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+    pub fn speak(samples: Vec<f32>) {
+        *CALL.lock().unwrap() = Some(samples);
+    }
+    #[derive(Default)]
+    pub struct Mixer {
+        synth: Synth,
+        call: Vec<f32>,
+        cursor: usize,
+        duck: f32,
+        voice_gain: f32,
+    }
+    impl Mixer {
+        pub fn mix(&mut self, out: &mut [f32], params: Params) {
+            if let Ok(mut pending) = CALL.try_lock() {
+                if let Some(samples) = pending.take() {
+                    self.call = samples;
+                    self.cursor = 0;
+                }
+            }
+            let target = f32::from_bits(VOICE.load(Relaxed));
+            let mut effects = [0.; 512];
+            for block in out.chunks_mut(1024) {
+                self.synth.fill(&mut effects[..block.len() / 2], params);
+                for (pair, fx) in block.chunks_exact_mut(2).zip(effects.iter()) {
+                    self.voice_gain += (target - self.voice_gain) / 240.;
+                    let i = self.cursor / 2;
+                    let voice = if let Some(&v) = self.call.get(i) {
+                        self.duck += (0.43 * target - self.duck) / 864.;
+                        let next = self.call.get(i + 1).copied().unwrap_or(0.);
+                        self.cursor += 1;
+                        if self.cursor % 2 == 0 {
+                            (v + next) * 0.5
+                        } else {
+                            v
+                        }
+                    } else {
+                        self.duck -= self.duck / 5280.;
+                        0.
+                    };
+                    pair.fill(
+                        (fx * 0.78 * (1. - self.duck) + voice * self.voice_gain).clamp(-1., 1.),
+                    );
+                }
+            }
+            DUCK.store((1. - self.duck).to_bits(), Relaxed);
+        }
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub use mix::speak;
+#[cfg(target_os = "macos")]
+pub use mac::Output;
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
+pub use desktop::Output;
+
+/// Windows and Linux, through rodio as in the engine's own `Sound`.
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
+pub mod desktop {
+    use super::{
+        mix::{self, Mixer},
+        Params,
+    };
+    use rodio::{
+        mixer::{mixer, Mixer as Bus, MixerSource},
+        ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source,
+    };
+    use std::{io::Cursor, time::Duration};
+
+    const STEREO: ChannelCount = ChannelCount::new(2).unwrap();
+    const HZ: SampleRate = SampleRate::new(48000).unwrap();
+    const CROSSFADE: f32 = 5.;
+
+    /// The engine, the road and the co-driver.
+    struct Stage {
+        mixer: Mixer,
+        block: [f32; 512],
+        at: usize,
+    }
+    impl Iterator for Stage {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            if self.at == self.block.len() {
+                self.mixer.mix(&mut self.block, mix::params());
+                self.at = 0;
+            }
+            self.at += 1;
+            Some(self.block[self.at - 1])
+        }
+    }
+    impl Source for Stage {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> ChannelCount {
+            STEREO
+        }
+        fn sample_rate(&self) -> SampleRate {
+            HZ
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    struct Deck {
+        file: &'static str,
+        player: Player,
+        length: f32,
+        trim: f32,
+    }
+    impl Deck {
+        fn open(bus: &Bus, file: &'static str, trim: f32) -> Option<Self> {
+            let bytes = std::fs::read(crate::art().join(file)).ok()?;
+            let song = Decoder::try_from(Cursor::new(bytes)).ok()?;
+            let length = song.total_duration()?.as_secs_f32();
+            let player = Player::connect_new(bus);
+            player.set_volume(0.);
+            player.append(song);
+            Some(Self {
+                file,
+                player,
+                length,
+                trim,
+            })
+        }
+        fn time(&self) -> f32 {
+            self.player.get_pos().as_secs_f32()
+        }
+    }
+
+    pub struct Output {
+        bus: Bus,
+        current: Option<Deck>,
+        tail: Option<Deck>,
+        fade: f32,
+        _device: Option<MixerDeviceSink>,
+    }
+    impl Output {
+        pub fn new() -> Option<Self> {
+            let mut device = DeviceSinkBuilder::open_default_sink().ok()?;
+            device.log_on_drop(false);
+            Some(Self::on(device.mixer().clone(), Some(device)))
+        }
+        /// Plays nothing: the second value hands out what would have been heard.
+        pub fn silent() -> (Self, MixerSource) {
+            let (bus, heard) = mixer(STEREO, HZ);
+            (Self::on(bus, None), heard)
+        }
+        fn on(bus: Bus, device: Option<MixerDeviceSink>) -> Self {
+            bus.add(Stage {
+                mixer: Mixer::default(),
+                block: [0.; 512],
+                at: 512,
+            });
+            Self {
+                bus,
+                current: None,
+                tail: None,
+                fade: 0.08,
+                _device: device,
+            }
+        }
+        /// Returns how far the song has come: 1 asks for the next one, -1 says it cannot be played.
+        pub fn update(&mut self, p: Params, music: f32, voice: f32, song: Option<usize>) -> f32 {
+            mix::set(p, voice);
+            let Some(song) = song else {
+                return -1.;
+            };
+            let (file, _, trim) = super::SONGS[song];
+            let volume = music * mix::duck();
+            if self.current.as_ref().map(|d| d.file) != Some(file) {
+                let Some(deck) = Deck::open(&self.bus, file, trim) else {
+                    return -1.;
+                };
+                self.tail = self.current.replace(deck);
+                self.fade = 0.08;
+                if let Some(old) = &mut self.tail {
+                    let left = old.length - old.time();
+                    self.fade = if left <= CROSSFADE + 0.1 {
+                        left.max(0.08)
+                    } else {
+                        0.8
+                    };
+                    if volume > 0. {
+                        old.trim = (old.player.volume() / volume).min(old.trim);
+                    }
+                }
+            }
+            let current = self.current.as_ref().unwrap();
+            let t = current.time();
+            let x = (t / self.fade).clamp(0., 1.);
+            let (up, down) = (x * std::f32::consts::FRAC_PI_2).sin_cos();
+            current.player.set_volume(volume * current.trim * up);
+            if let Some(old) = &self.tail {
+                old.player.set_volume(volume * old.trim * down.max(0.));
+                if x >= 1. {
+                    self.tail = None;
+                }
+            }
+            if current.length - t <= CROSSFADE || current.player.empty() {
+                return 1.;
+            }
+            t / current.length
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a sound device; plays a moment of silence"]
+    fn the_sound_device_opens() {
+        let mut out = Output::new().expect("no sound device");
+        for _ in 0..20 {
+            out.update([0.; super::N], 0., 0., Some(0));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The song only moves on if the device takes samples.
+        assert!(out.current.as_ref().unwrap().time() > 0.1);
+    }
+    #[test]
+    fn every_track_has_a_length() {
+        let (bus, _heard) = mixer(STEREO, HZ);
+        for (file, _, trim) in super::SONGS {
+            let deck = Deck::open(&bus, file, *trim).expect(file);
+            assert!(deck.length > 100., "{file} {}", deck.length);
+        }
+    }
+    #[test]
+    fn radio_is_heard_moves_on_and_fades_over() {
+        let (mut out, mut heard) = Output::silent();
+        let mut loudest = |out: &mut Output, song, frames| {
+            let (mut peak, mut progress) = (0f32, 0.);
+            for _ in 0..frames {
+                progress = out.update([0.; super::N], 0.9, 1., Some(song));
+                for v in heard.by_ref().take(1600) {
+                    peak = peak.max(v.abs());
+                }
+            }
+            (peak, progress)
+        };
+        let (peak, progress) = loudest(&mut out, 0, 300);
+        assert!(peak > 0.05 && peak < 1.2, "{peak}");
+        assert!(progress > 0.01 && progress < 0.1, "{progress}");
+        loudest(&mut out, 1, 2);
+        assert!(out.tail.is_some());
+        let (peak, _) = loudest(&mut out, 1, 120);
+        assert!(peak > 0.02 && out.tail.is_none());
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub mod mac {
-    use super::{Params, Synth, N};
-    use std::{
-        ffi::c_void,
-        ptr::null_mut,
-        sync::atomic::{AtomicU32, Ordering::Relaxed},
+    use super::{
+        mix::{self, Mixer},
+        Params,
     };
+    use std::{ffi::c_void, ptr::null_mut};
     type Queue = *mut c_void;
     #[repr(C)]
     struct Format {
@@ -400,8 +672,6 @@ pub mod mac {
         fn AudioQueueStart(q: Queue, time: Queue) -> i32;
         fn AudioQueueDispose(q: Queue, now: u8) -> i32;
     }
-    static PARAMS: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
-
     use objc2::{rc::Retained, ClassType};
     use objc2_app_kit::NSSound;
     use objc2_foundation::NSString;
@@ -485,65 +755,11 @@ pub mod mac {
         }
     }
 
-    // A single replaceable call, never a backlog of stale instructions.
-    static CALL: std::sync::Mutex<Option<Vec<f32>>> = std::sync::Mutex::new(None);
-    static VOICE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
-    static DUCK: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
-    pub fn speak(samples: Vec<f32>) {
-        *CALL.lock().unwrap() = Some(samples);
-    }
-    #[derive(Default)]
-    struct Mixer {
-        synth: Synth,
-        call: Vec<f32>,
-        cursor: usize,
-        duck: f32,
-        voice_gain: f32,
-    }
-    impl Mixer {
-        fn mix(&mut self, out: &mut [f32], params: Params) {
-            if let Ok(mut pending) = CALL.try_lock() {
-                if let Some(samples) = pending.take() {
-                    self.call = samples;
-                    self.cursor = 0;
-                }
-            }
-            let target = f32::from_bits(VOICE.load(Relaxed));
-            let mut effects = [0.; 512];
-            for block in out.chunks_mut(1024) {
-                self.synth.fill(&mut effects[..block.len() / 2], params);
-                for (pair, fx) in block.chunks_exact_mut(2).zip(effects.iter()) {
-                    self.voice_gain += (target - self.voice_gain) / 240.;
-                    let i = self.cursor / 2;
-                    let voice = if let Some(&v) = self.call.get(i) {
-                        self.duck += (0.43 * target - self.duck) / 864.;
-                        let next = self.call.get(i + 1).copied().unwrap_or(0.);
-                        self.cursor += 1;
-                        if self.cursor % 2 == 0 {
-                            (v + next) * 0.5
-                        } else {
-                            v
-                        }
-                    } else {
-                        self.duck -= self.duck / 5280.;
-                        0.
-                    };
-                    pair.fill(
-                        (fx * 0.78 * (1. - self.duck) + voice * self.voice_gain).clamp(-1., 1.),
-                    );
-                }
-            }
-            DUCK.store((1. - self.duck).to_bits(), Relaxed);
-        }
-    }
     // AudioQueue serializes callbacks. Its context stays alive until synchronous disposal.
     unsafe extern "C" fn render(ctx: Queue, q: Queue, b: *mut Buffer) {
         let mixer = &mut *ctx.cast::<Mixer>();
         let out = std::slice::from_raw_parts_mut((*b).data, (*b).capacity as usize / 4);
-        mixer.mix(
-            out,
-            std::array::from_fn(|i| f32::from_bits(PARAMS[i].load(Relaxed))),
-        );
+        mixer.mix(out, mix::params());
         (*b).len = (*b).capacity;
         AudioQueueEnqueueBuffer(q, b, 0, null_mut());
     }
@@ -591,16 +807,12 @@ pub mod mac {
             }
         }
         pub fn update(&mut self, p: Params, music: f32, voice: f32, song: Option<usize>) -> f32 {
-            VOICE.store(voice.to_bits(), Relaxed);
-            for (v, f) in PARAMS.iter().zip(p) {
-                v.store(f.to_bits(), Relaxed);
-            }
+            mix::set(p, voice);
             let Some(song) = song else {
                 return -1.;
             };
             let (file, _, trim) = super::SONGS[song];
-            self.2
-                .update(file, music * f32::from_bits(DUCK.load(Relaxed)), trim)
+            self.2.update(file, music * mix::duck(), trim)
         }
     }
 }

@@ -4,12 +4,15 @@ This Susuki starter game runs from a fresh clone. For browser play, use the [sha
 
 ![Aegean Rally on the Bozburun coast](../../docs/viraj.png)
 
-From the repository root, run the tests without a window or start the desktop game.
+From the repository root, run the tests or let the autopilot drive every stage, both without a window, or start the desktop game.
 
 ```sh
 cargo test --locked --release --example viraj
+cargo run --locked --release --example viraj -- --bench
 cargo run --locked --release --example viraj
 ```
+
+`--bench` prints PASS or FAIL for each stage and saves a picture of it in `out/viraj/`. Add `--stage 7` for a single stage, or `--wav out/rally.wav` to record what a player would hear (not on macOS). `--help` lists the options.
 
 To experiment with handling, change one car in [physics.rs](physics.rs) and run `cargo test --locked --release --example viraj physics::`. The 240 Hz simulation runs in `Car::step` and `Ride::step`. [track.rs](track.rs) supplies road heights and grip, [game.rs](game.rs) handles race inputs and [contact.rs](contact.rs) resolves collisions. [world.rs](world.rs) streams road tiles and [race_art.rs](race_art.rs) updates the car sprites.
 
@@ -184,7 +187,7 @@ node examples/viraj/art.js
 bash examples/viraj/package-mac.sh
 ```
 
-The macOS script produces an ad hoc signed app in out. If a cloud provider adds Finder metadata that prevents strict signature validation, run packaging from a local checkout outside cloud storage. Sound uses NSSound and AudioToolbox on macOS and Web Audio in the browser. Other desktop builds are silent.
+The macOS script produces an ad hoc signed app in out. If a cloud provider adds Finder metadata that prevents strict signature validation, run packaging from a local checkout outside cloud storage. Sound uses NSSound and AudioToolbox on macOS, rodio on Windows and Linux, and Web Audio in the browser.
 
 The packer uses ffmpeg to convert any locally edited race sheets into lossless .vra files. Desktop builds keep the soundtrack offline and use the audio banks embedded in the executable. The developer-only `--field` exporter uses the original rotation PNGs from the source checkout.
 
