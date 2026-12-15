@@ -126,6 +126,15 @@ impl Sound {
     /// Keeps this piece of music playing round and round at this loudness; the same file again only changes how
     /// loud. It may be mp3, ogg, flac or wav. Changes of loudness are gradual.
     pub fn music(&mut self, file: &Path, level: f32) {
+        self.music_from(file, level, || files::read(file));
+    }
+
+    /// Like music(), for a track embedded in the executable. The name identifies the track.
+    pub fn music_embedded(&mut self, name: &str, data: &'static [u8], level: f32) {
+        self.music_from(Path::new(name), level, || Ok(data.to_vec()));
+    }
+
+    fn music_from(&mut self, file: &Path, level: f32, read: impl FnOnce() -> Result<Vec<u8>, String>) {
         self.want = level.max(0.0);
         if self.music.as_ref().is_none_or(|(now, _)| now != file) {
             self.music = Some((file.to_path_buf(), None));
@@ -137,7 +146,7 @@ impl Sound {
         if let Some((file, player @ None)) = &mut self.music {
             let new = Player::connect_new(&self.mixer);
             new.set_volume(0.0);
-            match files::read(file).and_then(|bytes| Decoder::new_looped(Cursor::new(bytes)).map_err(|e| format!("{}: {e}", file.display()))) {
+            match read().and_then(|bytes| Decoder::new_looped(Cursor::new(bytes)).map_err(|e| format!("{}: {e}", file.display()))) {
                 Ok(song) => new.append(song),
                 Err(e) => eprintln!("no music: {e}"),
             }

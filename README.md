@@ -30,7 +30,7 @@ browser. See "Not done yet" below.
 ```
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli          # at the wasm-bindgen version in Cargo.lock
-node tools/build-web.js                 # builds the field example into web/
+node tools/build-web.js                 # builds the field and Rainstrike into web/
 node tools/serve-web.js                 # then open http://localhost:8080
 ```
 
@@ -39,12 +39,13 @@ The page needs a browser with WebGPU. Assets and levels travel in one pack file 
 ## What is in the repository
 
 The engine is a library (`src/lib.rs`). It knows no game. `src/main.rs` is its own viewer: a city of 10,000
-objects. Two starter games are built on it, to play, read and copy
+objects. Starter games are built on it, to play, read and copy
 (AGENTS.md says how to start a new one from them):
 
 - `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
-  the seven bandits waiting there. This is the one the browser build runs.
+  the seven bandits waiting there.
 - `examples/west`: Last Bend, a night mail ride at sunset. Its [README](examples/west/README.md) says how to build it.
+- [Rainstrike](examples/rainstrike/), a harbor brawler with six districts, paired throws and a controllable camera.
 
 ![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)
@@ -57,6 +58,7 @@ drawn off-screen with a stand-in player at the keys, saved at twice their size: 
 
 ```
 cargo run --release --example field     # the playable field
+cargo run --release --example rainstrike
 cargo run --release                     # the engine's viewer: a window with the city
 ```
 
