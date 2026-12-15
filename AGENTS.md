@@ -14,9 +14,10 @@ cargo run --release --example field -- --bench --scene fight-test       # script
 cargo run --release --example field -- --bench                          # a stand-in player plays the whole field; prints hits, stops and timings
 cargo run --release -- --compare                                        # draws every object and counts pixels that differ from its reference picture
 cargo run --release --example field -- --help                           # every flag
+cargo run --release --example lamplighter -- --bench                    # a stand-in player wins the quiet game: PASS/FAIL. With --scene late it loses
 cargo run --release --example rainstrike -- --bench                     # pictures of its districts and a scripted fight, in out/rainstrike-preview/
 cargo run --release --example viraj -- --bench                          # the rally's autopilot drives all ten stages: PASS/FAIL, exit code 1 on a failure
-cargo test --release --example viraj                                    # a game's own tests; also with rainstrike. The rally's take 90 seconds
+cargo test --release --example viraj                                    # a game's own tests; also with lamplighter and rainstrike. The rally's take 90 seconds
 ```
 
 ## See, hear and test a change
@@ -34,8 +35,11 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 
 - Write pictures and recordings to `out/`, which git ignores, and open the PNG: a change that compiles can still look wrong.
 - Frames are 1/60 s. The same flags give the same run, so a frame number from one report can be used in the next.
-- These flags belong to the engine's `app` module, which the field uses. Rainstrike and the rally have their
+- These flags belong to the engine's `app` module, which the field and Lamplighter use. Rainstrike and the rally have their
   own `main` and know only what is listed in their READMEs; the rally's `--bench` also takes `--stage N` and `--wav FILE`.
+- `--bench` stops after 3000 frames (50 seconds) unless `--frames N` says otherwise, and `--frames` does not stop when
+  the game is done. It presses nothing in menus and ignores `Ask::Restart`: test those with unit tests that call
+  `Play::ui` with a `UiInput`. For an ending that comes later, add a scene that starts near it.
 - `--day T`, `--rain X`, `--fog X`, `--look X,Y`, `--turn DEG` and `--ui NAME` set up what a picture should show.
 
 ## Where things are
@@ -46,6 +50,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | `src/app.rs` | The `Play` trait a game implements, `Setup`, the flags, the window and `--bench` |
 | `src/shaders/` | WGSL. `slices` draws objects, `light` does light, ground and shadows |
 | `examples/field/` | Starter game: a fight in a windy field. Runs from a fresh clone |
+| `examples/lamplighter/` | Starter game without fighting, under 900 lines: walk, light lanterns, a timer, title, pause, won and lost screens, objects of its own |
 | `examples/rainstrike/` | Starter game: a brawler in a harbor, with its own camera and ground shader |
 | `examples/viraj/` | Starter game: Aegean Rally. Driving physics, rivals, its own light shader. About 240 MB of art and music; README.md says how to clone without it |
 | `levels/field.json` | The field's level: objects, lights, wind, marks, walls |
@@ -54,22 +59,46 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 
 ## Start a new game
 
-1. Copy `examples/field` to `examples/NAME`. Cargo finds it by itself: `cargo run --release --example NAME`.
-2. In its `main.rs` change the name given to `app::main` and `app::web`, and the scenes in `make`. In `settings.rs`
-   change the name given to `SaveStore::new`, or the two games share their saved options.
-3. Keep `game.rs` for a game with fighting; write your own for anything else.
-   For driving, read `physics.rs` and `track.rs` in `examples/viraj`, but start from the field: the rally does not use `Play`.
-4. Delete what the game does not use. `reel.rs` is only the field's trailer.
+1. Copy `examples/field` for a game with fighting, or `examples/lamplighter` for anything else, to `examples/NAME`.
+   Cargo finds it by itself: `cargo run --release --example NAME`.
+2. In its `main.rs` change the title and the scenes in `make`. From the field, also change the name given to
+   `SaveStore::new` in `settings.rs`, or the two games share their saved options. From Lamplighter, also change
+   `ASSETS` to your copy's folder.
+3. Lamplighter has no saved options, levels from files or browser build: take those from the field when you need them.
+   For driving, read `physics.rs` and `track.rs` in `examples/viraj`, but start from Lamplighter: the rally does not use `Play`.
+4. Delete what the game does not use. The field's `reel.rs` is only its trailer.
 5. Write `Play::auto` and `Play::report` early. They let the game play itself under `--bench` and say PASS or FAIL,
    which is how you find out whether it works.
 
 A game implements `Play`: `update` (one frame with a person at the keys), `auto`, `done`, `report` and `focus` (what
 the camera follows) are required; `ui`, `sound`, `paused` and the rest have defaults.
 
-New objects: draw them in a page like `art/field-objects.html` with the
-[sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill), then run `tools/export.js`.
-**It rewrites `objects.json` with only the pages it is given**, so export into a folder of your own with
-`--out DIR` and run the game with `--assets DIR`.
+What the window's keys do in a game (`Keys` in `src/app.rs`):
+
+| Key | Reaches the game as |
+| --- | --- |
+| WASD, arrows, left stick | `mv`, as seen on screen: turn it with `scene::screen_to_world` |
+| J, left mouse button | `primary` |
+| Space, Shift | `secondary` (Shift held is also `sprint`) |
+| F, right mouse button | `skills[2]` |
+| Q, E | `skills[0]`, `skills[1]`, only if `Play::fixed_camera` is true. Otherwise they turn the camera |
+| R | Starts again. With `fixed_camera` it is `secondary`: offer a restart in a menu, with `Ask::Restart` |
+| Esc | `UiInput::back` if `Play::has_menu` is true. Otherwise it quits |
+| N, B, M, L, O, 0 to 4 | Not the game's: time of day, weather, sound, light, outlines, pixel size |
+
+New objects are drawn in a page like `art/field-objects.html`:
+
+1. For a variation of an object that is there, copy its page into your game's folder
+   (`examples/lamplighter/art/lantern-out.html` is one), keep everything from
+   `//CORE-START` to `//CORE-END`, and replace what is in `var OBJECTS = [`. Ids must be new. For something new, the
+   [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill) helps, but is not needed.
+2. Export into a folder of your own. **The exporter rewrites `objects.json` with only the pages it is given**, so name
+   every page whose objects the game uses:
+   `node tools/export.js --out examples/NAME/assets art/field-objects.html art/characters.html examples/NAME/art.html`
+3. Start the game with `app::main_in("examples/NAME/assets", ...)` instead of `app::main` (and `app::web_in`
+   instead of `app::web`). The flat sprites still come from `assets/sprites`.
+
+A lamp in the art (`emissive`) always glows. One that can be put out needs a second object without it: change `Object::def`.
 
 ## Rules and traps
 
@@ -77,7 +106,14 @@ New objects: draw them in a page like `art/field-objects.html` with the
   make it bigger, ask for another size with `Assets::sized`.
 - The field's fight steps at a fixed 120 Hz, whatever the frame rate. Time anything that matters in ticks or seconds, not frames.
 - After moving an object that is `Motion::Still`, call `Scene::regrid`, or it vanishes at the edge of the picture.
-- Only the 16 lights nearest the camera shine, and only when it is dark (`Scene::day`).
+- Only the 16 lights nearest the camera shine, and only as much as it is dark: their `strength` is
+  multiplied by the sky's `dark`, 0 at noon, 0.35 at sunset, 1 at night. For a full light at dusk use `1.0 / dark`.
+  Most of a light falls in the inner half of its `radius`.
+- Starting again keeps the old scene's time of day and weather. If they are part of the game, set `Scene::day` every
+  frame in `update` and leave `day_secs` at 0.
+- Trees hide what stands up to about 190 px behind them at the field's tilt. Keep what must be seen clear, and add the player to
+  `Scene::pushers` every frame: what covers a pusher turns see-through.
+- `ui::Menu` is in the middle of the picture, over the player. Move `Play::focus` away if the player should be seen.
 - Music can be Ogg Vorbis, MP3, FLAC or WAV. Opus does not play, even in a file called `.ogg`.
 - Browser builds have no files: read through `susuki::files`, not `std::fs`. Assets, levels and music are packed in.
 - `tools/` is Node without packages.

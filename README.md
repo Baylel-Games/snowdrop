@@ -20,7 +20,7 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: three starter games, tested on one desktop GPU and briefly in one Chromium
+It is a prototype: four starter games, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
@@ -44,9 +44,13 @@ objects. Starter games are built on it, to play, read and copy
 
 - `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
   the seven bandits waiting there.
+- `examples/lamplighter`: a small quiet game without fighting. Light eight stone lanterns before night falls. A coding
+  agent made its first version from [the prompt on the site](https://susuki.baylel.games).
 - [Rainstrike](examples/rainstrike/), a harbor brawler with six districts, paired throws and a controllable camera.
 - [Aegean Rally](examples/viraj/): 26 cars and ten stages, with suspension and tire physics, rivals, damage, night
   driving and a spoken co-driver.
+
+![the lamplighter by a burning lantern in the dark meadow](docs/lamplighter.png)
 
 ![a rally car over a crest on the Bozburun coast](docs/viraj.png)
 
@@ -73,6 +77,7 @@ git checkout main
 
 ```
 cargo run --release --example field     # the playable field
+cargo run --release --example lamplighter
 cargo run --release --example rainstrike
 cargo run --release --example viraj     # Aegean Rally
 cargo run --release                     # the engine's viewer: a window with the city
@@ -82,8 +87,8 @@ The `assets` folder is in the repository. To rebuild it (the skill's example pag
 comes with the sprite-stack-object skill):
 
 ```
-node tools/export.js path/to/sprite-stack-viewer.html art/field-objects.html   # objects: the city's five, then the field's ten
-node tools/make-sprites.js                                                      # flat sprites: assets/sprites
+node tools/export.js path/to/sprite-stack-viewer.html art/field-objects.html art/characters.html   # objects: the city's five, the field's ten, the characters
+node tools/make-sprites.js   # flat sprites: assets/sprites
 ```
 
 `tools/export.js` with no pages exports only the skill's example page (the city's objects), which is not enough for
