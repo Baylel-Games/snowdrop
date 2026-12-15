@@ -71,9 +71,10 @@ impl Default for Wind {
 pub struct Light {
     pub pos: [f32; 2],
     pub radius: f32,
-    /// 0..1 each.
+    /// 0..1 each; more overexposes.
     pub colour: [f32; 3],
-    /// 0..1: how bright it is at its middle by night.
+    /// How bright it is at its middle: 0..1 by night. This is multiplied by the sky's `dark` (0.35 at sunset), so a
+    /// light that should show in full before night needs `1.0 / dark`.
     pub strength: f32,
 }
 
@@ -106,7 +107,15 @@ impl Sky {
     }
 }
 
-/// Something swaying objects lean away from, such as a character walking through grass.
+/// A direction on the screen (x right, y down) as one in the world, for a camera turned by `angle`. The squash of the
+/// ground is left out: up on the screen is straight away from the camera.
+pub fn screen_to_world(v: [f32; 2], angle: f32) -> [f32; 2] {
+    let (s, c) = angle.sin_cos();
+    [v[0] * c + v[1] * s, -v[0] * s + v[1] * c]
+}
+
+/// Something swaying objects lean away from, such as a character walking through grass. Where something tall
+/// hides a pusher, it turns see-through there, so give the player one even on bare ground.
 #[derive(Clone, Copy)]
 pub struct Pusher {
     pub pos: [f32; 2],

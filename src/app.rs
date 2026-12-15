@@ -3,6 +3,7 @@
 //! something that implements `Play`.
 
 use crate::assets::{self, Assets};
+use crate::files;
 use crate::pad::Pads;
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::sound::Sound;
@@ -74,7 +75,7 @@ pub const OPTIONS: &str = "\
   --hidden          window: keep it invisible (for testing the window path)
   --bottom-up       emit slices bottom first instead of top first
   --no-light        skip lighting and halos
-  --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
+  --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default: the game's own, or assets)
 
 Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, B weather, M sound, L lighting, O outline, Esc quit.
 Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger is the first
@@ -125,12 +126,20 @@ pub struct Args {
     pub pack: Option<PathBuf>,
 }
 
+/// The assets folder of a program that names none of its own.
+const SHARED: &str = "assets";
+
 pub fn parse_args(help: &str) -> Result<Args, String> {
     parse(std::env::args().skip(1), help)
 }
 
 /// The same from any list of arguments.
 pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
+    parse_in(SHARED, list, help)
+}
+
+/// The same for a game whose assets are in `dir` unless `--assets` says otherwise.
+pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
     let mut a = Args {
         bench: false,
         compare: false,
@@ -162,7 +171,7 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
         shot: None,
         shot_frame: None,
         script: false,
-        assets: PathBuf::from("assets"),
+        assets: PathBuf::from(dir),
         level: None,
         save_level: None,
         pack: None,
@@ -236,7 +245,6 @@ pub struct Keys {
     pub skills: [bool; 3],
 }
 
-/// A game that runs in a scene. The window gives it the keys; `--bench` and `--script` let it play itself.
 /// What a game's UI asks of the program.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ask {
@@ -247,6 +255,7 @@ pub enum Ask {
     Quit,
 }
 
+/// A game that runs in a scene. The window gives it the keys; `--bench` and `--script` let it play itself.
 pub trait Play {
     /// Optional switch between a game's camera presets.
     fn toggle_view(&mut self) {}
@@ -1188,13 +1197,25 @@ impl ApplicationHandler for App<'_> {
 ///   (no `--sprites` and none in the assets), stand-in sheets are drawn into out/sprites and used.
 /// - `make`: builds the scene.
 pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
-    let args = parse_args(help)?;
+    run_in(SHARED, title, help, needs_sprites, make)
+}
+
+/// The flat sprites to use: those `--sprites` names, or else the shared ones when the assets folder has none.
+fn sprite_dir(args: &Args) -> Option<PathBuf> {
+    let shared = std::path::Path::new(SHARED).join("sprites");
+    let none = !files::is_file(&args.assets.join("sprites/sprites.json"));
+    args.sprites.clone().or_else(|| (none && files::is_file(&shared.join("sprites.json"))).then_some(shared))
+}
+
+/// `run` for a game whose assets are in `dir` unless `--assets` says otherwise.
+pub fn run_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
+    let args = parse_in(dir, std::env::args().skip(1), help)?;
+    let mut sprite_dir = sprite_dir(&args);
     if let Some(to) = &args.pack {
-        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), &args.assets.join("sprites"), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
+        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), sprite_dir.as_ref().unwrap_or(&args.assets.join("sprites")), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
         println!("{n} files packed into {}", to.display());
         return Ok(());
     }
-    let mut sprite_dir = args.sprites.clone();
     if needs_sprites(&args) && sprite_dir.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
         let dir = PathBuf::from("out/sprites");
         sprites::write_placeholders(&dir)?;
@@ -1237,6 +1258,12 @@ fn say(text: &str) {
 /// `--day 0.5 --rain 1`.
 #[cfg(target_arch = "wasm32")]
 pub fn web(title: &str, pack: &[u8], make: Make<'static>) {
+    web_in(SHARED, title, pack, make);
+}
+
+/// `web` for a game that starts with `main_in`: `dir` is the same folder.
+#[cfg(target_arch = "wasm32")]
+pub fn web_in(dir: &str, title: &str, pack: &[u8], make: Make<'static>) {
     console_error_panic_hook::set_once();
     let start = || -> Result<(), String> {
         crate::files::mount(pack)?;
@@ -1249,8 +1276,8 @@ pub fn web(title: &str, pack: &[u8], make: Make<'static>) {
                 list.push(value.to_string());
             }
         }
-        let args = parse(list.into_iter(), "")?;
-        let assets = assets::load(&args.assets, None)?;
+        let args = parse_in(dir, list.into_iter(), "")?;
+        let assets = assets::load(&args.assets, sprite_dir(&args).as_deref())?;
         let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
         let app = App { title: title.to_string(), args, assets, make, demo: None, error: None, waiting: Default::default() };
         use winit::platform::web::EventLoopExtWebSys;
@@ -1264,7 +1291,13 @@ pub fn web(title: &str, pack: &[u8], make: Make<'static>) {
 
 /// `run`, then exits: with code 1 and the error printed if there was one.
 pub fn main(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) {
-    if let Err(e) = run(title, help, needs_sprites, make) {
+    main_in(SHARED, title, help, needs_sprites, make);
+}
+
+/// `main` for a game with objects of its own: its assets are in `dir` (written by `tools/export.js --out`) unless
+/// `--assets` says otherwise. Without flat sprites there, those in `assets/sprites` are used.
+pub fn main_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) {
+    if let Err(e) = run_in(dir, title, help, needs_sprites, make) {
         eprintln!("{e}");
         std::process::exit(1);
     }

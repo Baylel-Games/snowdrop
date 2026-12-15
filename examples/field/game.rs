@@ -107,12 +107,7 @@ fn unit(a: V, or: V) -> V {
     let l = len(a);
     if l > 1e-4 { mul(a, 1.0 / l) } else { or }
 }
-/// A direction on the screen as a direction in the world, for a camera turned by `angle` (the squash of the
-/// ground is left out: up on the screen is straight away from the camera).
-pub fn screen_to_world(v: V, angle: f32) -> V {
-    let (c, s) = (angle.cos(), angle.sin());
-    [v[0] * c + v[1] * s, -v[0] * s + v[1] * c]
-}
+pub use susuki::scene::screen_to_world;
 fn world_to_screen(v: V, angle: f32) -> V {
     let (c, s) = (angle.cos(), angle.sin());
     [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
