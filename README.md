@@ -67,9 +67,9 @@ node tools/make-sprites.js                                                      
 `tools/export.js` with no pages exports only the skill's example page (the city's objects), which is not enough for
 the field. A page may have any file name; a last argument that is not an existing file is the folder to write to. `node tools/make-sprites.js out/x --contact` also writes enlarged contact sheets to look at.
 
-Field keys: WASD or arrows run (as seen on screen), J or the left mouse button slashes, Space or Shift dashes, F or the right
-mouse button guards, K or V whirls, I or C looses a gale, M turns the sound off and on, Q/E turn the camera, T/G tilt it (from straight down to 25 degrees above the ground; the field starts at 30, `--tilt DEG` at any), R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
-Esc quit. The title bar shows the player's health and how many bandits are left.
+Field keys: WASD or arrows run (as seen on screen), the left mouse button (or J) strikes, the right one (or F) guards,
+Q whirls, E looses a gale, R, Space or Shift dashes, Esc pauses, M turns the sound off and on. The camera follows the player and
+stays as it is (`--tilt DEG` starts it at another angle; a game chooses this with `Play::fixed_camera`). 1-4 pixel size, 0 zoom out, L lighting, O outline. The title bar shows the player's health and how many bandits are left.
 
 City window keys: WASD or arrows move, Q/E turn, T/G tilt, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
 The title bar shows objects in view, slices drawn and frame times.
@@ -116,7 +116,7 @@ example. Games decide when to save and how to restore; the field keeps only its 
   `music/field.ogg` (Vorbis; `.mp3`, `.flac` or `.wav` work too, Opus does not). In the browser build it is part of the
   download. Nothing sounds
   before the first key or click, M or `--mute` turns it off, and `--bench --wav FILE` writes a run's sound to a file.
-- **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger
+- **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera (not in the field), A/X or the right trigger
   strikes, B or a bumper dashes, Y whirls, a press of the right stick looses a gale, the left trigger
   guards, Start starts again. Written without a pad to hand: untested.
 - **Browser (WebGPU).** `node tools/build-web.js` then `node tools/serve-web.js` and open

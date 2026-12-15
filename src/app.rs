@@ -79,7 +79,8 @@ Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X 
 action, B or a bumper the second, Y, a press of the right stick and the left trigger a game's three skills, Start
 starts again.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
-Space or Shift act, K or V, I or C, and F or the right mouse button are its skills, Q/E turn the camera, which follows the player, R starts again. 1-4, 0, L, O and Esc as above.";
+Space or Shift act, F or the right mouse button is a skill, Q/E turn the camera, which follows the player, R starts again.
+Where the camera is fixed (the field), Q and E are skills and R acts like Space. 1-4, 0, L, O and Esc as above.";
 
 pub struct Args {
     pub bench: bool,
@@ -225,7 +226,8 @@ pub struct Keys {
     pub secondary: bool,
     /// Either Shift key is held.
     pub sprint: bool,
-    /// A game's three skills, pressed since the last frame: K or V; I or C; F or the right mouse button.
+    /// A game's three skills, pressed since the last frame: Q; E; F or the right mouse button. Q and E only in a
+    /// game with `Play::fixed_camera`; in others they turn the camera.
     pub skills: [bool; 3],
 }
 
@@ -265,6 +267,11 @@ pub trait Play {
     }
     /// The game has menus of its own: Escape and a gamepad's Start go to `ui` as `back` and do not quit or restart.
     fn has_menu(&self) -> bool {
+        false
+    }
+    /// The camera follows the player but cannot be turned or tilted. That leaves Q and E for the first two skills, and R
+    /// does what Space does instead of starting again.
+    fn fixed_camera(&self) -> bool {
         false
     }
     /// Everything stands still: the scene is not stepped and `update` is not called.
@@ -787,8 +794,9 @@ impl Demo {
             self.tilt = 14.0 + 24.0 * f.overhead;
         }
         let sprint = held(KeyCode::ShiftLeft) + held(KeyCode::ShiftRight) > 0.0;
-        let spin = if trail { 0.0 } else { (held(KeyCode::KeyE) - held(KeyCode::KeyQ) + pad.spin).clamp(-1.0, 1.0) };
-        if !trail {
+        let still = trail || self.play.as_ref().is_some_and(|play| play.fixed_camera());
+        let spin = if still { 0.0 } else { (held(KeyCode::KeyE) - held(KeyCode::KeyQ) + pad.spin).clamp(-1.0, 1.0) };
+        if !still {
             self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
         }
         self.pressed = [self.pressed[0] || pad.primary, self.pressed[1] || pad.secondary, self.pressed[2] || (pad.restart && !has_menu)];
@@ -1032,6 +1040,7 @@ impl ApplicationHandler for App<'_> {
                     KeyCode::Enter | KeyCode::NumpadEnter => demo.ui_in.accept = true,
                     _ => {}
                 }
+                let fixed = demo.play.as_ref().is_some_and(|play| play.fixed_camera());
                 match code {
                     KeyCode::Escape if !demo.script && demo.play.as_ref().is_some_and(|play| play.has_menu()) => demo.ui_in.back = true,
                     KeyCode::Escape => event_loop.exit(),
@@ -1041,13 +1050,13 @@ impl ApplicationHandler for App<'_> {
                         demo.pressed[0] = true;
                         demo.ui_in.accept = true;
                     }
+                    KeyCode::KeyQ if fixed => demo.skills[0] = true,
+                    KeyCode::KeyE if fixed => demo.skills[1] = true,
+                    KeyCode::KeyR if fixed => demo.pressed[1] = true,
                     KeyCode::KeyR => demo.pressed[2] = true,
                     KeyCode::KeyC => {
-                        demo.skills[1] = true;
                         if let Some(play) = &mut demo.play { play.toggle_view(); }
                     }
-                    KeyCode::KeyK | KeyCode::KeyV => demo.skills[0] = true,
-                    KeyCode::KeyI => demo.skills[1] = true,
                     KeyCode::KeyF => demo.skills[2] = true,
                     KeyCode::Space | KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.play.is_some() => {
                         demo.pressed[1] = true;

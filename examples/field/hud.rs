@@ -62,30 +62,31 @@ const GALE: [&str; 12] = [
     "......###...", ".....#...#..", ".........#..", "#########...", "............", "##########..", "..........#.", "......#...#.", ".......###..", "######......", "......#.....", "....##......",
 ];
 
-/// The ability bar, left to right: name, key, picture, and whether it costs a spirit.
+/// Where each ability stands in the bar, from the left: the mouse's two, then Q, E and R.
+const PLACE: [f32; 5] = [0.0, 4.0, 1.0, 2.0, 3.0];
+/// The abilities: name, key, picture, and whether it costs a spirit.
 const SLOTS: [(&str, &str, &[&str], bool); 5] =
-    [("strike", "J", &SWORD, false), ("dash", "Space", &DASH, false), ("guard", "F", &SHIELD, false), ("whirl", "K", &WHIRL, true), ("gale", "I", &GALE, true)];
+    [("strike", "LMB", &SWORD, false), ("dash", "R", &DASH, false), ("guard", "RMB", &SHIELD, false), ("whirl", "Q", &WHIRL, true), ("gale", "E", &GALE, true)];
 
 /// The tips, in the order they are taught: the keys and what they do. Their places are `Settings::known`'s.
 const TIPS: [(&[&str], &str); 6] = [
     (&["W", "A", "S", "D"], "Follow the path to the shrine"),
-    (&["I"], "Gale: send wind at those ahead"),
-    (&["J"], "Strike, or click"),
-    (&["K"], "Whirl: cut everyone around you"),
-    (&["F"], "Guard, as a bandit swings"),
-    (&["Space"], "Dash: slip through a blade"),
+    (&["E"], "Gale: send wind at those ahead"),
+    (&["LMB"], "Strike"),
+    (&["Q"], "Whirl: cut everyone around you"),
+    (&["RMB"], "Guard, as a bandit swings"),
+    (&["R"], "Dash: slip through a blade"),
 ];
 /// Seconds a tip is shown before it counts as read.
 const TIP_SECS: f32 = 14.0;
 
-const CONTROLS: [(&[&str], &str, &str, bool); 9] = [
+const CONTROLS: [(&[&str], &str, &str, bool); 8] = [
     (&["W", "A", "S", "D"], "Run", "", false),
-    (&["J", "click"], "Strike", "Landing cuts earns spirit", false),
-    (&["Space"], "Dash", "Blades pass through you", false),
-    (&["F", "right click"], "Guard", "As they swing: blocks and stuns", false),
-    (&["K"], "Whirl", "Cuts everyone around you", true),
-    (&["I"], "Gale", "Wind that hits all ahead", true),
-    (&["Q", "E"], "Turn the view", "", false),
+    (&["LMB"], "Strike", "Landing cuts earns spirit", false),
+    (&["RMB"], "Guard", "As they swing: blocks and stuns", false),
+    (&["Q"], "Whirl", "Cuts everyone around you", true),
+    (&["E"], "Gale", "Wind that hits all ahead", true),
+    (&["R", "Space"], "Dash", "Blades pass through you", false),
     (&["M"], "Sound on, off", "", false),
     (&["Esc"], "Pause", "", false),
 ];
@@ -416,7 +417,7 @@ impl Hud {
             // counted from the moment it is ready again
             self.lit[n] = if ready < 1.0 { 0.0 } else { self.lit[n] + dt };
             let on = ready >= 1.0;
-            let (x, accent) = (left + n as f32 * PITCH, if *spirit { TEAL } else { GOLD });
+            let (x, accent) = (left + PLACE[n] * PITCH, if *spirit { TEAL } else { GOLD });
             let call = n == 2 && now.threat.is_some();
 
             ui.rect(x, top, SIZE, SIZE, [12, 12, 18, 220]);
@@ -455,7 +456,7 @@ impl Hud {
         if let Some(at) = now.threat {
             let p = ui.over(at, 44.0);
             let hop = ((self.time * 18.0).sin() * 1.5).round();
-            ui.key(p[0] - (ui::key_width("F") * 0.5).floor(), p[1] + hop, "F");
+            ui.key(p[0] - (ui::key_width("RMB") * 0.5).floor(), p[1] + hop, "RMB");
         }
 
         let mut learn = |n: usize| {

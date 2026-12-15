@@ -32,9 +32,9 @@ const LEVEL: &str = "levels/field.json";
 const HELP: &str = "\
 field [options]
 
-  (no mode)         open a window with the field: WASD or arrows run, J or the left mouse button slashes, Space or
-                    Shift dashes, F or the right mouse button guards (just before a cut lands it turns it aside), K or V
-                    whirls and I or C looses a gale (both cost spirit), Q/E turn the camera, R starts again (so does dying, after three seconds)
+  (no mode)         open a window with the field: WASD or arrows run, the left mouse button (or J) strikes, the
+                    right one (or F) guards: just before a cut lands it turns it aside. Q whirls and E looses a gale
+                    (both cost spirit), R or Space dashes, Esc pauses
   --scene NAME      field (default): a windy meadow at dusk with a path through a torii to a shrine and bandits
                     waiting there. With --bench a stand-in player walks it and fights.
                     fight-test: a small arena with a swordsman to play and a bandit to fight. With --bench a
@@ -159,6 +159,10 @@ impl Play for Fight {
 
     fn sound(&mut self, scene: &Scene, sound: &mut Sound, cam_angle: f32) {
         self.sounds.frame(&self.game, scene, sound, cam_angle, &mut self.hud);
+    }
+
+    fn fixed_camera(&self) -> bool {
+        true
     }
 
     fn has_menu(&self) -> bool {
