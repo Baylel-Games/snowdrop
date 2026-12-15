@@ -80,7 +80,7 @@ tool. The two French Riviera Drive exports are separate recordings.
   Where the Road Bends         where-the-road-bends.mp3
 
 The CC BY and CC0 notices above apply only to the engine recordings.
-No separate licence for reuse of the music is provided here.
+The music is under the MIT licence, like the rest of the repository.
 
 Co-driver
 ---------

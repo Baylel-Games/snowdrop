@@ -20,7 +20,7 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: two starter games, tested on one desktop GPU and briefly in one Chromium
+It is a prototype: four starter games, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
@@ -30,7 +30,7 @@ browser. See "Not done yet" below.
 ```
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli          # at the wasm-bindgen version in Cargo.lock
-node tools/build-web.js                 # builds the field and Rainstrike into web/
+node tools/build-web.js                 # builds the field, Rainstrike and Aegean Rally into web/
 node tools/serve-web.js                 # then open http://localhost:8080
 ```
 
@@ -46,6 +46,10 @@ objects. Starter games are built on it, to play, read and copy
   the seven bandits waiting there.
 - `examples/west`: Last Bend, a night mail ride at sunset. Its [README](examples/west/README.md) says how to build it.
 - [Rainstrike](examples/rainstrike/), a harbor brawler with six districts, paired throws and a controllable camera.
+- [Aegean Rally](examples/viraj/): 26 cars and ten stages, with suspension and tire physics, rivals, damage, night
+  driving and a spoken co-driver.
+
+![a rally car over a crest on the Bozburun coast](docs/viraj.png)
 
 ![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)
@@ -56,9 +60,22 @@ drawn off-screen with a stand-in player at the keys, saved at twice their size: 
 
 ## Run it
 
+Aegean Rally's art and music make up most of the repository: a plain `git clone` downloads about 290 MB. Without that
+game it is about 20 MB:
+
+```
+git clone --filter=blob:none --no-checkout https://github.com/Baylel-Games/susuki
+cd susuki
+git sparse-checkout set --no-cone '*' '!examples/viraj/**'
+git checkout main
+```
+
+`git sparse-checkout disable` fetches the rally too, later.
+
 ```
 cargo run --release --example field     # the playable field
 cargo run --release --example rainstrike
+cargo run --release --example viraj     # Aegean Rally
 cargo run --release                     # the engine's viewer: a window with the city
 ```
 
@@ -267,4 +284,6 @@ has no wind).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). It does not cover the music in `music/`.
+MIT, see [LICENSE](LICENSE). That includes the music. The exception is the recorded engine sounds in Aegean Rally
+(`examples/viraj/art/engines.wav`): they are made from recordings under CC BY 3.0 and CC0, whose authors are named in
+[engine-credits.txt](examples/viraj/art/engine-credits.txt). Keep that file with them.

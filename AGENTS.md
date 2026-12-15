@@ -14,6 +14,9 @@ cargo run --release --example field -- --bench --scene fight-test       # script
 cargo run --release --example field -- --bench                          # a stand-in player plays the whole field; prints hits, stops and timings
 cargo run --release -- --compare                                        # draws every object and counts pixels that differ from its reference picture
 cargo run --release --example field -- --help                           # every flag
+cargo run --release --example rainstrike -- --bench                     # pictures of its districts and a scripted fight, in out/rainstrike-preview/
+cargo run --release --example viraj -- --bench                          # the rally's autopilot drives all ten stages: PASS/FAIL, exit code 1 on a failure
+cargo test --release --example viraj                                    # a game's own tests; also with rainstrike. The rally's take 90 seconds
 ```
 
 ## See, hear and test a change
@@ -31,6 +34,8 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 
 - Write pictures and recordings to `out/`, which git ignores, and open the PNG: a change that compiles can still look wrong.
 - Frames are 1/60 s. The same flags give the same run, so a frame number from one report can be used in the next.
+- These flags belong to the engine's `app` module, which the field and Last Bend use. Rainstrike and the rally have their
+  own `main` and know only what is listed in their READMEs; the rally's `--bench` also takes `--stage N` and `--wav FILE`.
 - `--day T`, `--rain X`, `--fog X`, `--look X,Y`, `--turn DEG` and `--ui NAME` set up what a picture should show.
 
 ## Where things are
@@ -42,6 +47,8 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | `src/shaders/` | WGSL. `slices` draws objects, `light` does light, ground and shadows |
 | `examples/field/` | Starter game: a fight in a windy field. Runs from a fresh clone |
 | `examples/west/` | Starter game: Last Bend, a ride with stops. Generate its art first: see its README |
+| `examples/rainstrike/` | Starter game: a brawler in a harbor, with its own camera and ground shader |
+| `examples/viraj/` | Starter game: Aegean Rally. Driving physics, rivals, its own light shader. About 240 MB of art and music; README.md says how to clone without it |
 | `levels/field.json` | The field's level: objects, lights, wind, marks, walls |
 | `art/*.html` | Objects drawn as code. `assets/` is made from these: do not edit it by hand |
 | `web/` | The site. `web/pkg` and `web/img` are built |
@@ -52,6 +59,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 2. In its `main.rs` change the name given to `app::main` and `app::web`, and the scenes in `make`. In `settings.rs`
    change the name given to `SaveStore::new`, or the two games share their saved options.
 3. Keep `game.rs` for a game with fighting; for one about moving and reaching places, take `examples/west/main.rs` as the model.
+   For driving, read `physics.rs` and `track.rs` in `examples/viraj`, but start from the field: the rally does not use `Play`.
 4. Delete what the game does not use. `reel.rs` is only the field's trailer.
 5. Write `Play::auto` and `Play::report` early. They let the game play itself under `--bench` and say PASS or FAIL,
    which is how you find out whether it works.
@@ -80,11 +88,11 @@ New objects: draw them in a page like `art/field-objects.html` with the
 ```
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version in Cargo.lock
-node tools/build-web.js                             # builds the field into web/; add a new game to the list in this file
+node tools/build-web.js                             # builds the games into web/; add a new one to the list in this file
 node tools/serve-web.js                             # then open http://localhost:8080
 ```
 
 ## Before you finish
 
-Run `cargo test --release` and the fight test. After a change to drawing also run `--compare`, which should report 0
+Run `cargo test --release` and the fight test, and the `--bench` of the game you changed. After a change to drawing also run `--compare`, which should report 0
 pixels off, and look at a picture. Say what you could not check: how a game feels and sounds needs a person.
