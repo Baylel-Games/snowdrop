@@ -3,6 +3,8 @@
 //! or .wav, if there is one.
 
 use crate::game::{screen_to_world, Game, State, What};
+use crate::hud::{Hud, Screen};
+use crate::settings::Settings;
 use snowdrop::files;
 use snowdrop::scene::Scene;
 use snowdrop::sound::{Clip, Filter, Noise, Sound, RATE};
@@ -34,6 +36,9 @@ struct Bank {
     parry: Clip,
     refused: Clip,
     step: Clip,
+    /// A menu's choice moves, and something in it is taken.
+    tick: Clip,
+    take: Clip,
 }
 
 /// Makes a clip from a function of the time in seconds. The ends are eased so that nothing clicks.
@@ -115,6 +120,8 @@ fn bank() -> &'static Bank {
         },
         parry: steel(0.95, 1320.0, 4.2, 0.9, 21),
         refused: make(0.12, |t| (t * 150.0 * TAU).sin() * 0.4 * (-t * 40.0).exp()),
+        tick: make(0.05, |t| (t * 1250.0 * TAU).sin() * 0.3 * (-t * 110.0).exp()),
+        take: make(0.2, |t| ((t * 660.0 * TAU).sin() + 0.6 * (t * 990.0 * TAU).sin()) * 0.3 * (-t * 24.0).exp()),
         step: {
             let (mut noise, mut f) = (Noise(22), Filter::default());
             make(0.11, |t| f.step(noise.next(), 1500.0, 1.2)[1] * swell(t, 0.025, 45.0) * 0.5)
@@ -139,13 +146,26 @@ impl Sounds {
         Sounds { heard: 0, music, was: None, run: 0.0, noise: Noise(77) }
     }
 
-    pub fn frame(&mut self, game: &Game, scene: &Scene, sound: &mut Sound, cam_angle: f32, in_menu: bool) {
+    pub fn frame(&mut self, game: &Game, scene: &Scene, sound: &mut Sound, cam_angle: f32, hud: &mut Hud) {
         let b = bank();
         let ear = game.focus();
-        let dim = if in_menu { IN_MENU } else { 1.0 };
-        sound.weather(scene, ear, WEATHER * dim);
+        // in the options nothing is quieter, so that one hears what one sets
+        let dim = if matches!(hud.screen, Screen::Playing | Screen::Options) { 1.0 } else { IN_MENU };
+        let set = &hud.settings;
+        sound.volume(set.master * set.master);
+        if std::mem::take(&mut hud.unmute) {
+            sound.mute(false);
+        }
+        hud.muted = sound.muted();
+        let fight = Settings::gain(set.effects);
+        sound.weather(scene, ear, WEATHER * dim * Settings::gain(set.weather));
         if let Some(file) = &self.music {
-            sound.music(file, MUSIC * dim);
+            sound.music(file, MUSIC * dim * Settings::gain(set.music));
+        }
+        for (clip, asked) in [(&b.tick, &mut hud.ticks), (&b.take, &mut hud.takes)] {
+            if std::mem::take(asked) > 0 {
+                sound.play(clip, 0.5 * fight, 0.0, 1.0);
+            }
         }
 
         let right = screen_to_world([1.0, 0.0], cam_angle);
@@ -154,7 +174,7 @@ impl Sounds {
             let d = [at[0] - ear[0], at[1] - ear[1]];
             let far = (d[0] * d[0] + d[1] * d[1]).sqrt();
             let near = (1.0 - far / FAR).clamp(0.0, 1.0);
-            sound.play(clip, gain * near * near * (1.0 + 0.12 * self.noise.next()), (d[0] * right[0] + d[1] * right[1]) / SIDE, 1.0 + 0.07 * self.noise.next());
+            sound.play(clip, fight * gain * near * near * (1.0 + 0.12 * self.noise.next()), (d[0] * right[0] + d[1] * right[1]) / SIDE, 1.0 + 0.07 * self.noise.next());
         };
         let me = game.player;
         let place = |i: usize| game.actors.get(i).map_or(ear, |a| a.pos);

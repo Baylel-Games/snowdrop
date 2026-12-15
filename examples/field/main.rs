@@ -12,10 +12,12 @@ mod arena;
 mod field;
 mod game;
 mod hud;
+mod settings;
 mod sounds;
 
-use game::{Auto, Game, Input, Script};
+use game::{Auto, Game, Input, Script, State, What};
 use hud::{Hud, Screen, Standing};
+use settings::Settings;
 use snowdrop::app::{self, Args, Ask, Keys, Play, Setup};
 use snowdrop::ui::{Ui, UiInput};
 use snowdrop::assets::Assets;
@@ -58,12 +60,14 @@ struct Fight {
     /// Bandits when the fight began, and seconds since the last of them fell.
     foes_at_start: usize,
     quiet: f32,
+    /// `Game::ticks` up to which the HUD has seen what happened.
+    seen: u64,
 }
 
 impl Fight {
-    fn new(game: Game, pilot: Pilot, screen: Screen) -> Fight {
+    fn new(game: Game, pilot: Pilot, screen: Screen, settings: Settings) -> Fight {
         let foes_at_start = game.actors.iter().filter(|a| a.team != 0).count();
-        Fight { game, pilot, hud: Hud::new(screen), sounds: sounds::Sounds::new(), foes_at_start, quiet: 0.0 }
+        Fight { game, pilot, hud: Hud::new(screen, settings), sounds: sounds::Sounds::new(), foes_at_start, quiet: 0.0, seen: 0 }
     }
 
     fn foes(&self) -> usize {
@@ -79,6 +83,8 @@ fn first_screen(args: &Args) -> Screen {
     match args.ui.as_deref() {
         Some("title") => Screen::Title,
         Some("pause") => Screen::Paused,
+        Some("options") => Screen::Options,
+        Some("controls") => Screen::Controls,
         Some("won") => Screen::Won,
         Some("lost") => Screen::Lost,
         _ if again || args.bench || args.script => Screen::Playing,
@@ -86,14 +92,22 @@ fn first_screen(args: &Args) -> Screen {
     }
 }
 
+/// A person's own settings; a script or a benchmark always has the same ones, and writes none.
+fn settings(args: &Args) -> Settings {
+    if args.bench || args.script || args.hidden { Settings::default() } else { Settings::load() }
+}
+
 impl Play for Fight {
     fn update(&mut self, scene: &mut Scene, _assets: &Assets, keys: &Keys, cam_angle: f32, dt: f32) {
         // on the title the field is alive but nobody moves; once the fight is over the keys do nothing
-        if self.hud.screen == Screen::Title {
+        if self.hud.base() == Screen::Title {
             return;
         }
         let input = if self.hud.screen == Screen::Playing { Input { mv: keys.mv, slash: keys.primary, dash: keys.secondary, skills: keys.skills } } else { Input::default() };
         self.game.update(scene, &input, cam_angle, dt);
+        if !self.hud.settings.shake {
+            (scene.shake.amount, scene.shake.offset) = (0.0, [0.0, 0.0]);
+        }
         self.quiet = if self.foes() == 0 { self.quiet + dt } else { 0.0 };
     }
 
@@ -104,7 +118,38 @@ impl Play for Fight {
             _ if self.foes_at_start > 0 && self.foes() == 0 => Some((true, self.quiet)),
             _ => None,
         };
-        let now = Standing { health: player.map_or(0.0, |p| (p.health / p.kind.health).clamp(0.0, 1.0)), foes: self.foes(), foes_at_start: self.foes_at_start, spirit: self.game.spirit, over_for };
+        let me = self.game.player;
+        let (near, crowd) = self.game.company();
+        let mut now = Standing {
+            health: player.map_or(0.0, |p| (p.health / p.kind.health).clamp(0.0, 1.0)),
+            foes: self.foes(),
+            foes_at_start: self.foes_at_start,
+            spirit: self.game.spirit,
+            ready: self.game.ready(),
+            running: player.is_some_and(|p| p.state == State::Run),
+            threat: self.game.threat().map(|a| a.pos),
+            near,
+            crowd,
+            hurt: self.game.actors.iter().filter(|a| a.team != 0 && a.alive() && a.health < a.kind.health).map(|a| (a.pos, a.health / a.kind.health)).collect(),
+            over_for,
+            ..Standing::default()
+        };
+        // a whirl's cuts are told as swings and hits too, but they are not the strike
+        let striking = player.is_some_and(|p| p.state == State::Slash);
+        for e in self.game.events.iter().filter(|e| e.tick > self.seen) {
+            match e.what {
+                What::Swing { by } if by == me && striking => now.used[0] = true,
+                What::Dash { by } if by == me => now.used[1] = true,
+                What::Guard { by } if by == me => now.used[2] = true,
+                What::Whirl { by } if by == me => now.used[3] = true,
+                What::Gale { by } if by == me => now.used[4] = true,
+                What::Parry { by, .. } if by == me => now.turned = true,
+                What::Hit { by, .. } if by == me && striking => now.landed = true,
+                What::Refused { by } if by == me => now.refused = true,
+                _ => {}
+            }
+        }
+        self.seen = self.game.ticks;
         self.hud.draw(ui, input, &now)
     }
 
@@ -113,7 +158,7 @@ impl Play for Fight {
     }
 
     fn sound(&mut self, scene: &Scene, sound: &mut Sound, cam_angle: f32) {
-        self.sounds.frame(&self.game, scene, sound, cam_angle, self.hud.screen != Screen::Playing);
+        self.sounds.frame(&self.game, scene, sound, cam_angle, &mut self.hud);
     }
 
     fn has_menu(&self) -> bool {
@@ -121,7 +166,7 @@ impl Play for Fight {
     }
 
     fn paused(&self) -> bool {
-        self.hud.screen == Screen::Paused
+        self.hud.base() == Screen::Paused
     }
 
     fn auto(&mut self, scene: &mut Scene, assets: &Assets, cam_angle: f32, dt: f32) {
@@ -182,13 +227,13 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
                 field::build(assets, 7)?
             };
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
-            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args)));
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args), settings(args)));
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         "fight-test" => {
             let (mut scene, arena) = arena::build(assets, 7)?;
             let (game, dummy) = Game::fight_test(assets, &mut scene, &arena)?;
-            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Test(Script::new(&arena, dummy)), Screen::Playing));
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Test(Script::new(&arena, dummy)), Screen::Playing, settings(args)));
             Ok(Setup { play: Some(play), ..Setup::new(scene) })
         }
         other => Err(format!("unknown scene {other}: there are field and fight-test")),

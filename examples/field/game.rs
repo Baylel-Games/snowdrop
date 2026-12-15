@@ -512,6 +512,26 @@ impl Game {
         self.sync(scene);
     }
 
+    /// How near each of the player's abilities is to being ready, 0..1: strike, dash, guard, whirl, gale.
+    pub fn ready(&self) -> [f32; 5] {
+        let dash = self.actors.get(self.player).map_or(0.0, |p| 1.0 - p.dash_wait / DASH_WAIT);
+        [1.0, dash, 1.0 - self.guard_wait / GUARD_WAIT, self.spirit, self.spirit].map(|v| v.clamp(0.0, 1.0))
+    }
+
+    /// The enemy who is about to cut the player: a guard raised now would turn the blow aside, or nearly.
+    pub fn threat(&self) -> Option<&Actor> {
+        let p = self.actors.get(self.player).filter(|p| p.alive())?;
+        let close = |a: &&Actor| a.alive() && a.team != p.team && a.state == State::Slash && !a.struck && len(sub(a.pos, p.pos)) < a.kind.reach + p.kind.radius + 14.0;
+        self.actors.iter().filter(close).min_by(|a, b| b.state_time.total_cmp(&a.state_time))
+    }
+
+    /// Px to the nearest enemy, and how many a whirl would reach.
+    pub fn company(&self) -> (f32, usize) {
+        let Some(p) = self.actors.get(self.player) else { return (f32::MAX, 0) };
+        let far = self.actors.iter().filter(|a| a.alive() && a.team != p.team).map(|a| len(sub(a.pos, p.pos)));
+        far.fold((f32::MAX, 0), |(near, n), d| (near.min(d), n + (d < WHIRL.reach) as usize))
+    }
+
     fn note(&mut self, what: What) {
         if self.events.len() >= 512 {
             self.events.drain(..256);

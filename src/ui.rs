@@ -22,6 +22,7 @@ pub const DIM: Colour = [150, 148, 140, 255];
 pub const INK: Colour = [14, 14, 20, 255];
 pub const GOLD: Colour = [236, 190, 96, 255];
 pub const RED: Colour = [196, 62, 54, 255];
+pub const TEAL: Colour = [126, 214, 206, 255];
 
 /// A letter is 5 px wide and 7 tall; letters stand 6 px apart and lines 9.
 pub const ADVANCE: f32 = 6.0;
@@ -78,6 +79,8 @@ pub fn font_picture() -> Vec<u8> {
 pub struct UiInput {
     pub up: bool,
     pub down: bool,
+    pub left: bool,
+    pub right: bool,
     pub accept: bool,
     /// Escape, or a gamepad's Start.
     pub back: bool,
@@ -86,6 +89,20 @@ pub struct UiInput {
     /// The mouse was moved this frame, so it and not the keys says what is chosen.
     pub moved: bool,
     pub click: bool,
+    /// The mouse button is down.
+    pub held: bool,
+    /// Seconds since the last frame, for whatever moves in the UI.
+    pub dt: f32,
+}
+
+/// How the world is seen, so that a UI can put something over a thing in it.
+#[derive(Clone, Copy, Default)]
+pub struct View {
+    pub center: [f32; 2],
+    pub angle: f32,
+    pub squash: f32,
+    /// Picture px a world px of height goes up.
+    pub rise: f32,
 }
 
 /// A frame's UI. `size` is the picture's, in px.
@@ -93,6 +110,9 @@ pub struct UiInput {
 pub struct Ui {
     pub quads: Vec<UiQuad>,
     pub size: [f32; 2],
+    /// How much of their own opacity the things drawn from now on have, 0 to 1. 1 at the start of a frame.
+    pub alpha: f32,
+    pub view: View,
 }
 
 /// The width of a line of text, in px.
@@ -100,16 +120,34 @@ pub fn width(text: &str, scale: f32) -> f32 {
     (text.chars().count() as f32 * ADVANCE - 1.0).max(0.0) * scale
 }
 
+/// The width of a `Ui::key`.
+pub fn key_width(name: &str) -> f32 {
+    width(name, 1.0) + 6.0
+}
+
 impl Ui {
     /// Empties it for a new frame of a picture this big.
     pub fn clear(&mut self, size: [f32; 2]) {
         self.quads.clear();
         self.size = size;
+        self.alpha = 1.0;
+    }
+
+    /// Where in the picture a place in the world is, `z` px above the ground.
+    pub fn over(&self, at: [f32; 2], z: f32) -> [f32; 2] {
+        let v = &self.view;
+        let (s, c) = v.angle.sin_cos();
+        let d = [at[0] - v.center[0], at[1] - v.center[1]];
+        [(d[0] * c - d[1] * s + self.size[0] * 0.5).round(), ((d[0] * s + d[1] * c) * v.squash - z * v.rise + self.size[1] * 0.5).round()]
+    }
+
+    fn seen(&self, c: Colour) -> Colour {
+        [c[0], c[1], c[2], (c[3] as f32 * self.alpha.clamp(0.0, 1.0)).round() as u8]
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, colour: Colour) {
         if w > 0.0 && h > 0.0 {
-            self.quads.push(UiQuad { rect: [x.round(), y.round(), w.round(), h.round()], uv: [0.0; 4], colour });
+            self.quads.push(UiQuad { rect: [x.round(), y.round(), w.round(), h.round()], uv: [0.0; 4], colour: self.seen(colour) });
         }
     }
 
@@ -142,7 +180,7 @@ impl Ui {
     /// Text with its top left at x, y; `scale` whole picture px to a font px. A character the font does not have
     /// is drawn as `?`. Returns the width.
     pub fn text(&mut self, x: f32, y: f32, scale: f32, colour: Colour, text: &str) -> f32 {
-        let (x, y) = (x.round(), y.round());
+        let (x, y, colour) = (x.round(), y.round(), self.seen(colour));
         for (n, c) in text.chars().enumerate() {
             let code = if (' '..='~').contains(&c) { c as u32 - 32 } else { '?' as u32 - 32 };
             if code != 0 {
@@ -158,65 +196,277 @@ impl Ui {
         self.text(x, y, scale, colour, text)
     }
 
+    /// A rectangle that goes from one opacity to another, along its width or down its height.
+    pub fn fade(&mut self, [x, y, w, h]: [f32; 4], colour: Colour, from: f32, to: f32, down: bool) {
+        let long = if down { h } else { w };
+        let n = (long / 2.0).ceil().clamp(1.0, 24.0);
+        for i in 0..n as usize {
+            let (a, b) = ((i as f32 * long / n).round(), ((i + 1) as f32 * long / n).round());
+            let c = [colour[0], colour[1], colour[2], (colour[3] as f32 * (from + (to - from) * (i as f32 + 0.5) / n)) as u8];
+            if down { self.rect(x, y + a, w, b - a, c) } else { self.rect(x + a, y, b - a, h, c) }
+        }
+    }
+
+    /// A picture in one colour, drawn in text: a px for every `#`.
+    pub fn icon(&mut self, x: f32, y: f32, colour: Colour, rows: &[&str]) {
+        for (n, row) in rows.iter().enumerate() {
+            let mut at = 0;
+            for run in row.as_bytes().chunk_by(|a, b| a == b) {
+                if run[0] == b'#' {
+                    self.rect(x + at as f32, y + n as f32, run.len() as f32, 1.0, colour);
+                }
+                at += run.len();
+            }
+        }
+    }
+
+    /// A key of the keyboard with its name on it, 11 px tall. Returns the width.
+    pub fn key(&mut self, x: f32, y: f32, name: &str) -> f32 {
+        let w = key_width(name);
+        self.rect(x + 1.0, y, w - 2.0, 11.0, [40, 38, 44, 255]);
+        self.rect(x, y + 1.0, w, 9.0, [40, 38, 44, 255]);
+        self.rect(x + 1.0, y + 1.0, w - 2.0, 8.0, [226, 220, 204, 255]);
+        self.rect(x + 1.0, y + 9.0, w - 2.0, 1.0, [150, 142, 128, 255]);
+        self.text(x + 3.0, y + 2.0, 1.0, [36, 34, 42, 255], name);
+        w
+    }
+
     /// A label in the middle of the picture's width.
     pub fn centred(&mut self, y: f32, scale: f32, colour: Colour, text: &str) {
         self.label(((self.size[0] - width(text, scale)) * 0.5).floor(), y, scale, colour, text);
     }
 }
 
-/// A list of things to choose from, in the middle of the picture under a heading. Up and down (or the mouse) move
-/// the choice, accept (or a click on an item) takes it.
-pub struct Menu {
-    pub heading: String,
-    pub items: Vec<String>,
-    pub chosen: usize,
+/// One line of a menu.
+pub enum Item {
+    Button(String),
+    /// A name and how far along it is, 0 to 1.
+    Slider(String, f32),
+    Switch(String, bool),
 }
 
+/// What a frame's input did in a menu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Did {
+    /// Another line is chosen.
+    Moved,
+    /// The button on this line was taken.
+    Took(usize),
+    /// The slider or the switch on this line has a new value.
+    Set(usize),
+}
+
+/// A list in the middle of the picture under a heading. Up and down (or the mouse) move the choice; accept (or a
+/// click) takes a button or flips a switch; left and right (or dragging) move a slider.
+pub struct Menu {
+    pub heading: String,
+    pub items: Vec<Item>,
+    pub chosen: usize,
+    /// Seconds it has been there: it comes up out of nothing.
+    age: f32,
+    /// Where the light behind the chosen line is, in lines: it glides after the choice.
+    glow: f32,
+    /// The slider the mouse has hold of.
+    grabbed: Option<usize>,
+}
+
+const ROW: f32 = 15.0;
+/// A slider is 20 marks of 3 px, each 1 px from the next.
+const MARKS: f32 = 20.0;
+const TRACK: f32 = MARKS * 4.0;
+
 impl Menu {
-    pub fn new(heading: &str, items: &[&str]) -> Menu {
-        Menu { heading: heading.to_string(), items: items.iter().map(|s| s.to_string()).collect(), chosen: 0 }
+    pub fn new(heading: &str, items: Vec<Item>) -> Menu {
+        Menu { heading: heading.to_string(), items, chosen: 0, age: 0.0, glow: 0.0, grabbed: None }
     }
 
-    /// Where each item is: x, y, width, height.
+    /// Lines of buttons only.
+    pub fn list(heading: &str, items: &[&str]) -> Menu {
+        Menu::new(heading, items.iter().map(|s| Item::Button(s.to_string())).collect())
+    }
+
+    /// Chooses a line without the light gliding there.
+    pub fn choose(&mut self, n: usize) {
+        self.chosen = n;
+        self.glow = n as f32;
+    }
+
+    /// The name on a line.
+    pub fn name(&self, n: usize) -> &str {
+        match &self.items[n] {
+            Item::Button(s) | Item::Slider(s, _) | Item::Switch(s, _) => s,
+        }
+    }
+
+    /// The heading's scale: as large as the picture has room for.
+    fn scale(&self, size: [f32; 2]) -> f32 {
+        if width(&self.heading, 3.0) < size[0] - 24.0 && size[1] >= 200.0 { 3.0 } else { 2.0 }
+    }
+
+    /// Px from the top of the heading to the first line.
+    fn head(&self, size: [f32; 2]) -> f32 {
+        self.scale(size) * 7.0 + 22.0
+    }
+
+    /// Where each line is: x, y, width, height.
     fn rows(&self, size: [f32; 2]) -> Vec<[f32; 4]> {
-        let w = self.items.iter().map(|i| width(i, 1.0)).fold(60.0, f32::max) + 24.0;
-        let top = (size[1] * 0.5 - 4.0).floor();
-        (0..self.items.len()).map(|n| [((size[0] - w) * 0.5).floor(), top + n as f32 * 14.0, w, 13.0]).collect()
+        let wide = self.items.iter().any(|i| !matches!(i, Item::Button(_)));
+        let w = if wide { 226.0f32.min(size[0] - 8.0) } else { (0..self.items.len()).map(|n| width(self.name(n), 1.0)).fold(70.0, f32::max) + 50.0 };
+        let tall = self.head(size) + self.items.len() as f32 * ROW;
+        let top = ((size[1] - tall) * 0.5 - 4.0).max(4.0).floor() + self.head(size);
+        (0..self.items.len()).map(|n| [((size[0] - w) * 0.5).floor(), top + n as f32 * ROW, w, ROW]).collect()
     }
 
-    /// Takes a frame's input. Returns the item taken, if one was.
-    pub fn step(&mut self, input: &UiInput, size: [f32; 2]) -> Option<usize> {
+    /// Where the slider of a line begins.
+    fn track(row: &[f32; 4]) -> f32 {
+        row[0] + row[2] - TRACK - 36.0
+    }
+
+    /// Takes a frame's input.
+    pub fn step(&mut self, input: &UiInput, size: [f32; 2]) -> Option<Did> {
+        self.age += input.dt;
+        self.glow += (self.chosen as f32 - self.glow) * (1.0 - (-input.dt * 22.0).exp());
         let n = self.items.len();
         if n == 0 {
             return None;
         }
+        let (rows, was) = (self.rows(size), self.chosen);
         if input.up {
             self.chosen = (self.chosen + n - 1) % n;
         }
         if input.down {
             self.chosen = (self.chosen + 1) % n;
         }
-        let under = input.pointer.and_then(|p| self.rows(size).iter().position(|r| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]));
-        if let (Some(i), true) = (under, input.moved || input.click) {
+        if !input.held && !input.click {
+            self.grabbed = None;
+        }
+        let under = input.pointer.and_then(|p| rows.iter().position(|r| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]));
+        if let (Some(i), true, None) = (under, input.moved || input.click, self.grabbed) {
             self.chosen = i;
         }
-        if input.accept || (input.click && under.is_some()) {
-            return Some(self.chosen.min(n - 1));
+        let clicked = input.click && under.is_some();
+        let i = self.chosen;
+        let aside = input.right as i32 as f32 - input.left as i32 as f32;
+        match &mut self.items[i] {
+            Item::Button(_) if input.accept || clicked => return Some(Did::Took(i)),
+            Item::Switch(_, on) if input.accept || clicked || aside != 0.0 => {
+                *on = !*on;
+                return Some(Did::Set(i));
+            }
+            Item::Slider(_, v) => {
+                let from = Menu::track(&rows[i]);
+                if clicked && input.pointer.is_some_and(|p| p[0] >= from - 6.0) {
+                    self.grabbed = Some(i);
+                }
+                let mut new = *v + aside * 0.05;
+                if let (Some(_), Some(p)) = (self.grabbed, input.pointer) {
+                    new = (p[0] - from) / TRACK;
+                }
+                let new = ((new * MARKS).round() / MARKS).clamp(0.0, 1.0);
+                if new != *v {
+                    *v = new;
+                    return Some(Did::Set(i));
+                }
+            }
+            _ => {}
         }
-        None
+        (self.chosen != was).then_some(Did::Moved)
     }
 
     pub fn draw(&self, ui: &mut Ui) {
         let rows = self.rows(ui.size);
         let Some(first) = rows.first() else { return };
-        ui.centred(first[1] - 34.0, 2.0, WHITE, &self.heading);
-        for (n, (r, item)) in rows.iter().zip(&self.items).enumerate() {
-            let on = n == self.chosen;
-            if on {
-                ui.panel(r[0], r[1], r[2], r[3]);
-                ui.text(r[0] + 5.0, r[1] + 3.0, 1.0, GOLD, ">");
-            }
-            ui.label(((ui.size[0] - width(item, 1.0)) * 0.5).floor(), r[1] + 3.0, 1.0, if on { GOLD } else { WHITE }, item);
+        let before = ui.alpha;
+        ui.alpha *= (self.age / 0.16).min(1.0);
+        // it settles into place from a little below
+        let drop = ((1.0 - self.age / 0.16).max(0.0).powi(2) * 6.0).round();
+        heading(ui, first[1] - self.head(ui.size) + drop, self.scale(ui.size), &self.heading);
+
+        // the light behind the chosen line, brightest in the middle
+        let (y, half) = (first[1] + (self.glow * ROW).round() + drop, (first[2] * 0.5).floor());
+        for (from, to, x) in [(0.0, 1.0, first[0]), (1.0, 0.0, first[0] + half)] {
+            ui.fade([x, y, half, ROW - 1.0], [236, 190, 96, 70], from, to, false);
+            ui.fade([x, y, half, 1.0], [236, 190, 96, 170], from, to, false);
+            ui.fade([x, y + ROW - 2.0, half, 1.0], [236, 190, 96, 170], from, to, false);
         }
+        for (n, (r, item)) in rows.iter().zip(&self.items).enumerate() {
+            let colour = if n == self.chosen { [255, 226, 150, 255] } else { [206, 202, 190, 255] };
+            let (left, y) = (r[0] + 10.0, r[1] + 3.0 + drop);
+            match item {
+                Item::Button(name) => ui.centred(y, 1.0, colour, name),
+                Item::Slider(name, v) => {
+                    ui.label(left, y, 1.0, colour, name);
+                    let from = Menu::track(r);
+                    ui.rect(from - 2.0, y - 1.0, TRACK + 3.0, 9.0, [12, 12, 18, 200]);
+                    for m in 0..MARKS as usize {
+                        let on = (m as f32) < (v * MARKS).round();
+                        ui.rect(from + m as f32 * 4.0, y + 1.0, 3.0, 5.0, if !on { [58, 56, 62, 255] } else if n == self.chosen { GOLD } else { [176, 150, 98, 255] });
+                    }
+                    let part = format!("{:.0}", v * 100.0);
+                    ui.label(r[0] + r[2] - 10.0 - width(&part, 1.0), y, 1.0, colour, &part);
+                }
+                Item::Switch(name, on) => {
+                    ui.label(left, y, 1.0, colour, name);
+                    let x = r[0] + r[2] - 32.0;
+                    ui.rect(x, y - 1.0, 22.0, 9.0, if *on { [112, 88, 44, 255] } else { [40, 38, 44, 255] });
+                    ui.rect(if *on { x + 12.0 } else { x + 1.0 }, y, 9.0, 7.0, if *on { GOLD } else { [120, 116, 110, 255] });
+                    let word = if *on { "On" } else { "Off" };
+                    ui.label(x - 6.0 - width(word, 1.0), y, 1.0, colour, word);
+                }
+            }
+        }
+        ui.alpha = before;
+    }
+}
+
+/// A heading in the middle of the picture's width, over a thin line with a diamond in it.
+pub fn heading(ui: &mut Ui, y: f32, scale: f32, text: &str) {
+    ui.centred(y, scale, WHITE, text);
+    let (mid, line) = ((ui.size[0] * 0.5).floor(), y + scale * 7.0 + 7.0);
+    ui.fade([mid - 80.0, line, 74.0, 1.0], GOLD, 0.0, 1.0, false);
+    ui.fade([mid + 7.0, line, 74.0, 1.0], GOLD, 1.0, 0.0, false);
+    ui.icon(mid - 2.0, line - 2.0, GOLD, &["..#..", ".###.", "#####", ".###.", "..#.."]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: [f32; 2] = [400.0, 300.0];
+
+    fn menu() -> Menu {
+        Menu::new("OPTIONS", vec![Item::Slider("Music".into(), 0.5), Item::Switch("Shake".into(), true), Item::Button("Back".into())])
+    }
+
+    #[test]
+    fn keys_choose_change_and_take() {
+        let mut m = menu();
+        let press = |f: fn(&mut UiInput)| {
+            let mut i = UiInput::default();
+            f(&mut i);
+            i
+        };
+        assert_eq!(m.step(&press(|i| i.right = true), SIZE), Some(Did::Set(0)));
+        assert!(matches!(m.items[0], Item::Slider(_, v) if (v - 0.55).abs() < 1e-6));
+        assert_eq!(m.step(&press(|i| i.accept = true), SIZE), None);
+        assert_eq!(m.step(&press(|i| i.down = true), SIZE), Some(Did::Moved));
+        assert_eq!(m.step(&press(|i| i.accept = true), SIZE), Some(Did::Set(1)));
+        assert!(matches!(m.items[1], Item::Switch(_, false)));
+        m.step(&press(|i| i.down = true), SIZE);
+        assert_eq!(m.step(&press(|i| i.accept = true), SIZE), Some(Did::Took(2)));
+    }
+
+    #[test]
+    fn the_mouse_drags_a_slider_and_lets_go() {
+        let mut m = menu();
+        let rows = m.rows(SIZE);
+        let (x, y) = (Menu::track(&rows[0]), rows[0][1] + 5.0);
+        let at = |x: f32, y: f32, click: bool, held: bool| UiInput { pointer: Some([x, y]), moved: true, click, held, ..UiInput::default() };
+        assert_eq!(m.step(&at(x, y, true, true), SIZE), Some(Did::Set(0)));
+        // held, it follows the mouse even off its line and past its end
+        assert_eq!(m.step(&at(x + 500.0, rows[2][1] + 5.0, false, true), SIZE), Some(Did::Set(0)));
+        assert!(matches!(m.items[0], Item::Slider(_, v) if v == 1.0));
+        assert_eq!(m.step(&at(x, rows[1][1] + 5.0, false, false), SIZE), Some(Did::Moved));
+        assert!(matches!(m.items[0], Item::Slider(_, v) if v == 1.0));
     }
 }

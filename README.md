@@ -93,7 +93,7 @@ stops the script early and reports only the checks it got to (`--shot-frame N` s
 Games can save their own Serde snapshots to a versioned JSON progress slot, with a backup that
 is used when the save is damaged. The same calls write files on the desktop and local storage in
 a browser. See [the save guide](docs/saves.md) and run `cargo run --example save` for a console
-example. Games decide when to save and how to restore; neither example game saves anything yet.
+example. Games decide when to save and how to restore; the field keeps only its options, and Last Bend nothing.
 
 ## Levels, weather, gamepad, browser
 
@@ -124,15 +124,20 @@ example. Games decide when to save and how to restore; neither example game save
   wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. Assets and levels travel in one pack
   (`src/files.rs`). `?day=0&rain=1` after the address sets flags. Seen running in one Chromium browser.
 - **UI layer.** `src/ui.rs` draws rectangles, bars and text (a built-in 5 x 7 font) in the picture's own pixels, in
-  one pass over the finished picture, and has a `Menu` that keys, mouse and gamepad work. A game fills it each
-  frame in `Play::ui` and can ask to restart or quit. The field uses it for a health bar, a mark for each
-  bandit, and title, pause (Esc), won and lost screens (`examples/field/hud.rs`); `--ui title|pause|won|lost`
-  shows one for a picture. The menus have been seen in still pictures only, not worked by hand.
+  one pass over the finished picture. It has icons, key caps, fades, `Ui::over` to put something over a thing in the
+  world, and a `Menu` of buttons, sliders and switches that keys, mouse and gamepad work. A game fills it each
+  frame in `Play::ui` and can ask to restart or quit. The field uses it for health, spirit, a bar with the
+  abilities, their keys and whether they are ready, tips that teach each ability when it first helps, and title,
+  pause (Esc), options, controls, won and lost screens (`examples/field/hud.rs`);
+  `--ui title|pause|options|controls|won|lost` shows one for a picture. The options (volumes, screen shake, tips) are
+  kept with the engine's saves (`examples/field/settings.rs`).
 - **Object grid.** Still objects are kept in 96 px squares, so a frame looks only at the squares in view. The
   picture is identical; on the field it makes no measurable difference, since nearly all the time there goes to
   writing 120,000 slices. Larger worlds have not been timed.
 
 ![the pause screen](docs/ui-pause.png)
+![the options](docs/ui-options.png)
+![the abilities and a tip](docs/ui-abilities.png)
 ![night at the shrine](docs/field-night.png)
 ![rain and fog at dawn](docs/field-rain.png)
 
@@ -226,7 +231,7 @@ has no wind).
   come one after another, and a bandit that has been staggered takes the next hits standing and swings through
   them. A stand-in player that never dodges dies in the yard; one that dashes away from every raised sword is
   never hit, so the balance for a person at the keys is a guess. They walk straight to their place with no
-  path-finding, there is one kind of bandit. There is no options screen and no key rebinding, and the font has
+  path-finding, there is one kind of bandit. There is no key rebinding, and the font has
   only the letters from space to ~.
 - Whatever stands in front of a fighter (a tree, the torii, the shrine, a lantern) is drawn with most of its pixels
   left out over the fighter's body, so they show through a dotted window; how that looks in motion has not been

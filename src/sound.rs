@@ -60,6 +60,7 @@ pub struct Sound {
     /// A device was asked for and there is none: do not ask again every key press.
     failed: bool,
     muted: bool,
+    volume: f32,
     /// The piece of music asked for, the player it runs in, and how loud it is and should be.
     music: Option<(PathBuf, Option<Player>)>,
     level: f32,
@@ -75,7 +76,7 @@ impl Default for Sound {
         dials.master.set(1.0);
         mixer.add(Weather::new(dials.clone()));
         let out = Master { inner, dials: dials.clone(), gain: 0.0, n: 0, held: None };
-        Sound { mixer, dials, out: Some(out), device: None, failed: false, muted: false, music: None, level: 0.0, want: 0.0, voices: Arc::new(()) }
+        Sound { mixer, dials, out: Some(out), device: None, failed: false, muted: false, volume: 1.0, music: None, level: 0.0, want: 0.0, voices: Arc::new(()) }
     }
 }
 
@@ -150,7 +151,13 @@ impl Sound {
 
     pub fn mute(&mut self, muted: bool) {
         self.muted = muted;
-        self.dials.master.set(if muted { 0.0 } else { 1.0 });
+        self.dials.master.set(if muted { 0.0 } else { self.volume });
+    }
+
+    /// How loud everything together is, 0 to 1.
+    pub fn volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        self.mute(self.muted);
     }
 
     /// Called once for every frame drawn.

@@ -8,7 +8,7 @@ use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHT
 use crate::sound::Sound;
 use crate::scene::{Camera, Options, Scene};
 use crate::sprites;
-use crate::ui::{Ui, UiInput};
+use crate::ui::{Ui, UiInput, View};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use web_time::Instant;
 use winit::{
@@ -54,7 +54,8 @@ pub const OPTIONS: &str = "\
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
   --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
-  --ui NAME         field: show this screen from the start, for pictures: title, pause, won or lost
+  --ui NAME         field: show this screen from the start, for pictures: title, pause, options,
+                    controls, won or lost
   --pack FILE       write the assets, levels/ and music/ into one file for a browser build (see tools/build-web.js)
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
@@ -485,7 +486,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         let t1 = Instant::now();
         if let Some(play) = &mut play {
             ui.clear(cam.view);
-            play.ui(&mut ui, &UiInput::default());
+            ui.view = View { center, angle, squash, rise: spacing };
+            play.ui(&mut ui, &UiInput { dt: 1.0 / 60.0, ..UiInput::default() });
             renderer.set_ui(&ui.quads);
         }
         renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
@@ -635,6 +637,7 @@ struct Demo {
     ui_in: UiInput,
     /// Where the mouse is in the window, in screen px.
     cursor: Option<[f32; 2]>,
+    mouse_down: bool,
     /// The game asked to close the window.
     quit: bool,
     instances: Vec<Instance>,
@@ -740,6 +743,7 @@ impl App<'_> {
             ui: Ui::default(),
             ui_in: UiInput::default(),
             cursor: None,
+            mouse_down: false,
             quit: false,
             instances: Vec::new(),
             solid: Vec::new(),
@@ -795,6 +799,10 @@ impl Demo {
         let mut ui_in = std::mem::take(&mut self.ui_in);
         ui_in.up |= pad.up;
         ui_in.down |= pad.down;
+        ui_in.left |= pad.left;
+        ui_in.right |= pad.right;
+        ui_in.held = self.mouse_down;
+        ui_in.dt = dt;
         ui_in.accept |= pad.primary;
         ui_in.back |= pad.restart;
         let (squash, spacing) = tilted(self.tilt);
@@ -869,7 +877,8 @@ impl Demo {
         if let Some(play) = &mut self.play {
             ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / self.scale, (c[1] - corner[1]) / self.scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
             self.ui.clear([w as f32, h as f32]);
-            match play.ui(&mut self.ui, if self.script { &UiInput { up: false, down: false, accept: false, back: false, pointer: None, moved: false, click: false } } else { &ui_in }) {
+            self.ui.view = View { center, angle: self.angle, squash, rise: spacing };
+            match play.ui(&mut self.ui, &if self.script { UiInput { dt, ..UiInput::default() } } else { ui_in }) {
                 Ask::Restart => self.pressed[2] = true,
                 Ask::Quit => self.quit = true,
                 Ask::Nothing => {}
@@ -988,7 +997,9 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 demo.pressed[0] = true;
                 demo.ui_in.click = true;
+                demo.mouse_down = true;
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => demo.mouse_down = false,
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => demo.skills[2] = true,
             WindowEvent::CursorMoved { position, .. } => {
                 demo.cursor = Some([position.x as f32, position.y as f32]);
@@ -1005,6 +1016,12 @@ impl ApplicationHandler for App<'_> {
                 if event.state == ElementState::Released {
                     demo.keys.remove(&code);
                     return;
+                }
+                // held down, these go on: a slider moves along
+                match code {
+                    KeyCode::ArrowLeft | KeyCode::KeyA => demo.ui_in.left = true,
+                    KeyCode::ArrowRight | KeyCode::KeyD => demo.ui_in.right = true,
+                    _ => {}
                 }
                 if !demo.keys.insert(code) {
                     return;
