@@ -7,6 +7,7 @@
 //! - `collide`: circles and boxes that cannot be walked through, and arc queries for a swing.
 //! - `files`: reads from the disk, or from one pack in memory (what a browser build carries).
 //! - `level`: a scene's still objects, ground and wind as a JSON file, with named places and walls for a game.
+//! - `save`: native game-state storage: versioned JSON, safe replacement and backup recovery.
 //! - `pad`: gamepads.
 //! - `ui`: rectangles, bars, text and menus in the picture's own pixels.
 //! - `app`: a window, an off-screen benchmark and the picture comparison, to run a scene with.
@@ -22,6 +23,9 @@ pub mod files;
 pub mod level;
 pub mod pad;
 pub mod render;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc = include_str!("../docs/native-saves.md")]
+pub mod save;
 pub mod scene;
 pub mod sprites;
 pub mod ui;
