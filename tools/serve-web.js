@@ -2,7 +2,7 @@
 const http = require("http"), fs = require("fs"), path = require("path");
 const root = path.join(__dirname, "..", "web");
 const port = Number(process.argv[2] || process.env.PORT || 8080);
-const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml" };
+const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".mp3": "audio/mpeg", ".txt": "text/plain; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml" };
 http.createServer((req, res) => {
   const name = decodeURIComponent(req.url.split("?")[0]);
   const file = path.join(root, name.endsWith("/") ? name + "index.html" : name);

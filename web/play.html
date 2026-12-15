@@ -11,6 +11,8 @@
   #status { position: fixed; left: 12px; bottom: 10px; color: #c8ccd4; font: 13px/1.4 system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
   #back { position: fixed; right: 12px; bottom: 10px; color: #c8ccd4; font: 13px/1.4 system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
   #load { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; justify-items: center; color: #dfe3ee; font: 15px system-ui, sans-serif; background: #14121f; }
+  body.turn-demo canvas { transform: scale(2); }
+  body.rally #status:not(:empty) { inset: 0; display: grid; place-items: center; background: #03070d; font: 16px monospace; }
   #bar { width: 260px; height: 8px; border: 1px solid #5a5674; }
   #fill { width: 0; height: 100%; background: #7cce76; }
 </style>
@@ -24,17 +26,27 @@
   // The game is chosen by ?game=field; that part of the address is taken off again before the game
   // starts, because the game reads what is left as its own options (?day=0.9&rain=1).
   const games = {
-    field: "",
+    field: "The field",
+    viraj: "Aegean Rally",
   };
   const query = new URLSearchParams(location.search);
-  const game = games[query.get("game")] ? query.get("game") : "field";
+  const game = Object.hasOwn(games, query.get("game")) ? query.get("game") : "field";
   query.delete("game");
   const rest = query.toString();
   history.replaceState(null, "", location.pathname + (rest ? "?" + rest : ""));
   const back = () => history.replaceState(null, "", location.pathname + "?game=" + game + (rest ? "&" + rest : ""));
   const status = document.getElementById("status"), load = document.getElementById("load");
   const canvas = document.getElementById("game");
-  document.title = "Susuki: the " + game;
+  document.title = "Susuki: " + games[game];
+  canvas.setAttribute("aria-label", games[game]);
+  if (game === "viraj") {
+    document.body.classList.add("rally");
+    const credits = document.createElement("link");
+    credits.rel = "author";
+    credits.href = "./pkg/viraj/engine-credits.txt";
+    credits.title = "Engine, music and co-driver credits";
+    document.head.append(credits);
+  }
   const fail = (text) => { load.style.display = "grid"; document.getElementById("bar").style.display = "none"; document.getElementById("what").textContent = text; back(); };
   if (!navigator.gpu) {
     fail("This browser does not have WebGPU, which the demo needs. Try a current Chrome or Edge.");
@@ -58,7 +70,7 @@
       let at = 0;
       for (const part of parts) { bytes.set(part, at); at += part.length; }
       document.getElementById("what").textContent = "Starting";
-      const { default: init } = await import("./pkg/" + game + ".js");
+      const { default: init, run } = await import("./pkg/" + game + ".js");
       addEventListener("click", () => canvas.focus());
       try {
         await init({ module_or_path: bytes });
@@ -67,7 +79,10 @@
         if (!String(e).includes("Using exceptions for control flow")) throw e;
       }
       load.style.display = "none";
-      if (!status.textContent) status.textContent = games[game];
+      if (game === "viraj") {
+        const rally = await import("./viraj.js");
+        await rally.start(run);
+      }
       canvas.focus();
       back();
     } catch (e) {

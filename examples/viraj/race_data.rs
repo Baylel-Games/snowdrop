@@ -63,15 +63,7 @@ pub fn load(stem: &str) -> Sheet {
         if png.is_file() {
             return snowdrop::assets::read_png(&png).unwrap();
         }
-        let name = format!("{stem}.vra");
-        let bundled = crate::art().join("race").join(&name);
-        let file = if bundled.is_file() {
-            bundled
-        } else {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("examples/aegean_rally/race")
-                .join(name)
-        };
+        let file = crate::art().join("race").join(format!("{stem}.vra"));
         std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
     };
     decode(&bytes).unwrap_or_else(|e| panic!("{stem}: {e}"))
@@ -81,7 +73,7 @@ pub fn load(stem: &str) -> Sheet {
 #[test]
 #[ignore = "run after building the web distribution"]
 fn packaged_pixels_match_source() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("out/viraj-web/race");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/pkg/viraj/race");
     for stem in (0..crate::physics::CARS.len())
         .map(|i| format!("car{i:02}"))
         .chain(

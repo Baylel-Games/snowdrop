@@ -1,6 +1,8 @@
 # Aegean Rally
 
-This Susuki starter game runs from a fresh clone. For the prebuilt WebGPU version, see [Aegean Rally](../aegean_rally/).
+This Susuki starter game runs from a fresh clone. For browser play, use the [shared web build](#browser).
+
+![Aegean Rally on the Bozburun coast](../../docs/viraj.png)
 
 From the repository root, run the tests without a window or start the desktop game.
 
@@ -166,7 +168,7 @@ Impacts above a small threshold damage the panel facing the obstacle. The damage
 
 ## Build from the Susuki root
 
-The desktop game and web build share the lossless car and road sheets in [aegean_rally/race](../aegean_rally/race/). Keep both example directories in your checkout. Running the Rust game requires no JavaScript or WebAssembly. A locally baked car or route PNG overrides the corresponding shared sheet. For example, `VIRAJ_BAKE_IDS=0 cargo test --release --example viraj bake_cars -- --ignored` rebuilds the first car. Move its generated `art/sprites/drive/car00.png` aside to restore the shared version.
+The desktop game and web build share the lossless car and road sheets in [art/race](art/race/). Running the Rust game requires no JavaScript or WebAssembly. A locally baked car or route PNG overrides the corresponding shared sheet. For example, `VIRAJ_BAKE_IDS=0 cargo test --release --example viraj bake_cars -- --ignored` rebuilds the first car. Move its generated `art/sprites/drive/car00.png` aside to restore the shared version.
 
 Only regenerate the artwork after editing its source. The offline car and terrain exporters compile exclusively into the test target. The terrain exporter requires a GPU. To regenerate all the sheets, run these commands before building.
 
@@ -186,15 +188,20 @@ The macOS script produces an ad hoc signed app in out. If a cloud provider adds 
 
 The packer uses ffmpeg to convert any locally edited race sheets into lossless .vra files. Desktop builds keep the soundtrack offline and use the audio banks embedded in the executable. The developer-only `--field` exporter uses the original rotation PNGs from the source checkout.
 
-For a static HTTPS host run `node examples/viraj/build-web.js --hosted` and serve the full contents of `out/viraj-hosted/`. Serve .wasm as application/wasm. The game loads the garage and WebAssembly together, then downloads the chosen route, driver and rival sheets and the player's engine samples before the countdown. Music downloads one track at a time. Keep the race and music subdirectories intact.
+### Browser
 
-For the WebGPU version, install the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130. Run the following and visit http://localhost:8775 in a WebGPU browser.
+Install the `wasm32-unknown-unknown` target and the version of `wasm-bindgen-cli` matching `Cargo.lock`. Build and serve the site from the repository root with the same commands as Field.
 
 ```sh
-node examples/viraj/build-web.js
-cargo test --release --example viraj packaged_pixels_match_source -- --ignored
-python3 -m http.server 8775 --bind 127.0.0.1 --directory out/viraj-web
+node tools/build-web.js
+node tools/serve-web.js
 ```
+
+Open [Aegean Rally](http://localhost:8080/play.html?game=viraj) in a WebGPU browser. Press **Enter** to race. To start with a particular garage selection, try [stage 7 at night with car 14](http://localhost:8080/play.html?game=viraj&stage=7&night=1&car=14).
+
+The build generates WebAssembly and JavaScript in `web/pkg/` and the garage, race sheets, soundtrack and credits in `web/pkg/viraj/`. The browser fetches the selected route, cars and engine audio before the countdown. Music loads one track at a time. To check the packed sheets after building, run `cargo test --release --example viraj packaged_pixels_match_source -- --ignored`.
+
+### Previews
 
 Run `--preview --night` for garage portraits, day and night driving, both beam ranges and rear views. Run `--preview --launch` for the starting grid, boost, both rear views and a barrier strike. Run `--preview --stages` to capture a garage, driving, finish gate and results image for each route. The desktop executable accepts `--smoke` for a short window test and `--preview` for stills in out/viraj. Append `--reel` for a scripted drive with sound or `--motion` for a silent close-up of steering and wheel rotation. Use `--preview --modern` for the six new cars on both long stages, saved as `out/viraj/Modern.mp4`. Video modes require ffmpeg.
 

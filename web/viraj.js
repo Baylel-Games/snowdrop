@@ -1,23 +1,7 @@
-<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Aegean Rally</title>
-<link rel="author" href="./engine-credits.txt" title="Engine, music and co-driver credits">
-<link rel="icon" href="data:,">
-<style>
-html,body { margin:0; overflow:hidden; background:#000; color:#bde4e1; height:100%; }
-canvas { display:block; width:100vw; height:100vh; outline:none; image-rendering:pixelated; touch-action:none; }
-body.turn-demo canvas { transform:scale(2); }
-#status { position:absolute; inset:0; display:grid; place-items:center; background:#03070d; font:16px monospace; pointer-events:none; }
-#status:empty { display:none; }
-</style>
-<canvas id="game" tabindex="0" aria-label="Aegean Rally"></canvas>
-<div id="status" role="status">AEGEAN RALLY · Loading…</div>
-<script type="module">
-import init, {run} from "./viraj.js?v=50b0977fcdf0";
+// The shared player initialises WebAssembly. Aegean Rally also needs its
+// garage pack at startup and loads car, road and engine data on demand.
 const game = document.querySelector("#game"), status = document.querySelector("#status");
-const garage={"url":"./garage.pack?v=59d4eca7d3f4","length":11311619}, raceFiles={"car00":{"url":"./race/car00.vra?v=6e8552748321","length":1825504},"car01":{"url":"./race/car01.vra?v=b7367b4c8921","length":2130085},"car02":{"url":"./race/car02.vra?v=76f0f9cc23fc","length":2012435},"car03":{"url":"./race/car03.vra?v=82f18550bf9e","length":2123123},"car04":{"url":"./race/car04.vra?v=6aa50dd59ffc","length":1907773},"car05":{"url":"./race/car05.vra?v=0c61f3ab3ac1","length":1955480},"car06":{"url":"./race/car06.vra?v=ea990a078ccf","length":2012167},"car07":{"url":"./race/car07.vra?v=f9b12683348e","length":2341880},"car08":{"url":"./race/car08.vra?v=d75254d2774e","length":1994956},"car09":{"url":"./race/car09.vra?v=f9c5e477f7b7","length":2198292},"car10":{"url":"./race/car10.vra?v=9f18788244a0","length":1952298},"car11":{"url":"./race/car11.vra?v=b19f7ddaa8e0","length":1961980},"car12":{"url":"./race/car12.vra?v=ba301d95926c","length":2051130},"car13":{"url":"./race/car13.vra?v=696faddae966","length":2122832},"car14":{"url":"./race/car14.vra?v=3d7247b4706c","length":2264132},"car15":{"url":"./race/car15.vra?v=d6e195d4afb8","length":1997261},"car16":{"url":"./race/car16.vra?v=cdde3e96859e","length":1967901},"car17":{"url":"./race/car17.vra?v=5d1c80906934","length":2030141},"car18":{"url":"./race/car18.vra?v=f3f6a91a9317","length":2117975},"car19":{"url":"./race/car19.vra?v=83ce1c9a9cdf","length":2167057},"car20":{"url":"./race/car20.vra?v=b9a29d1db70c","length":2117870},"car21":{"url":"./race/car21.vra?v=9408d10b109d","length":2009079},"car22":{"url":"./race/car22.vra?v=72cd04c9dd1e","length":2128800},"car23":{"url":"./race/car23.vra?v=fd8ce3f0ad07","length":1983485},"car24":{"url":"./race/car24.vra?v=4e324d31ba40","length":2041829},"car25":{"url":"./race/car25.vra?v=b94be4b5350e","length":1993996},"engine0":{"url":"./race/engine0.pcm?v=f1b511b12725","length":691200},"engine1":{"url":"./race/engine1.pcm?v=218b9ec17d14","length":691200},"engine10":{"url":"./race/engine10.pcm?v=38944cdc2b9c","length":691200},"engine11":{"url":"./race/engine11.pcm?v=9b8ddf59b382","length":691200},"engine12":{"url":"./race/engine12.pcm?v=24b3c1932e6a","length":691200},"engine13":{"url":"./race/engine13.pcm?v=6f7eecf35758","length":691200},"engine14":{"url":"./race/engine14.pcm?v=2ebb8e7811f6","length":691200},"engine15":{"url":"./race/engine15.pcm?v=8a8de7292745","length":691200},"engine16":{"url":"./race/engine16.pcm?v=c7e658b8be94","length":691200},"engine17":{"url":"./race/engine17.pcm?v=df7bc6f82fec","length":691200},"engine18":{"url":"./race/engine18.pcm?v=cdb44d4d0876","length":691200},"engine19":{"url":"./race/engine19.pcm?v=1067cf467d4f","length":691200},"engine2":{"url":"./race/engine2.pcm?v=85991c0c3088","length":691200},"engine20":{"url":"./race/engine20.pcm?v=8974b126b471","length":691200},"engine21":{"url":"./race/engine21.pcm?v=4dca7a1ec466","length":691200},"engine22":{"url":"./race/engine22.pcm?v=081a83ee6fd1","length":691200},"engine23":{"url":"./race/engine23.pcm?v=32ac8a7fafdc","length":691200},"engine24":{"url":"./race/engine24.pcm?v=632ff1e2b733","length":691200},"engine25":{"url":"./race/engine25.pcm?v=02894d4da617","length":691200},"engine3":{"url":"./race/engine3.pcm?v=6a29afb95761","length":691200},"engine4":{"url":"./race/engine4.pcm?v=0db829015191","length":691200},"engine5":{"url":"./race/engine5.pcm?v=7d075bb715e1","length":691200},"engine6":{"url":"./race/engine6.pcm?v=1b54ac9cc2c6","length":691200},"engine7":{"url":"./race/engine7.pcm?v=9a40ed132eba","length":691200},"engine8":{"url":"./race/engine8.pcm?v=467350476880","length":691200},"engine9":{"url":"./race/engine9.pcm?v=d451f6c296fb","length":691200},"route0":{"url":"./race/route0.vra?v=76c957c7a354","length":3729616},"route1":{"url":"./race/route1.vra?v=9581f9855425","length":7246628},"route2":{"url":"./race/route2.vra?v=49d8ceb021bc","length":6767135},"route3":{"url":"./race/route3.vra?v=9c1714ce9835","length":7858489},"route4":{"url":"./race/route4.vra?v=f0885157a137","length":18301895},"route5":{"url":"./race/route5.vra?v=af3947e64675","length":19579004},"route6":{"url":"./race/route6.vra?v=13a3d2fc7001","length":6137939},"route7":{"url":"./race/route7.vra?v=583ac26b23c2","length":5199643},"route8":{"url":"./race/route8.vra?v=7656e2d140a2","length":5293496}}
+let raceFiles
 async function download({url,length},signal,progress){
  const response=await fetch(url,{signal})
  if(!response.ok)throw Error("Download failed "+response.status)
@@ -136,7 +120,7 @@ function enable(){
   if(pending?.file===file)return pending
   pending?.request.abort()
   const item=pending={file,request:new AbortController()}
-  fetch("./"+file,{signal:item.request.signal}).then(response=>{
+  fetch("./pkg/viraj/"+file,{signal:item.request.signal}).then(response=>{
    if(!response.ok)throw Error("Music unavailable: "+response.status)
    return response.arrayBuffer()
   }).then(bytes=>ctx.decodeAudioData(bytes)).then(buffer=>{
@@ -266,12 +250,12 @@ addEventListener("keydown",enable)
 game.addEventListener("pointerdown",()=>{game.focus();enable()})
 function fail(e){status.textContent="Aegean Rally · "+(e?.message||e||"Could not start WebGPU.")}
 addEventListener("unhandledrejection",e=>fail(e.reason))
-async function boot(){
- const [,pack]=await Promise.all([init({module_or_path:"./viraj_bg.wasm?v=d240764ae6d8"}),download(garage,undefined,meter("garage",garage.length))])
- status.textContent="AEGEAN RALLY · Preparing garage…"
+export async function start(run) {
+ const response = await fetch("./pkg/viraj/manifest.json")
+ if (!response.ok) throw Error("Missing rally assets ("+response.status+")")
+ const assets = await response.json()
+ raceFiles = assets.raceFiles
+ const pack = await download(assets.garage, undefined, meter("garage", assets.garage.length))
+ status.textContent = "AEGEAN RALLY · Preparing garage…"
  run(pack)
 }
-if(navigator.gpu)boot().catch(fail)
-else fail("This game requires a browser with WebGPU.")
-</script>
-</html>

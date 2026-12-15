@@ -45,9 +45,9 @@ function encode(src, indexed) {
 }
 function compact(out) {
   fs.mkdirSync(out,{recursive:true});
-  // Use the lossless sheets shipped with the demo, then overlay any
+  // Start with the checked-in sheets, then overlay any
   // locally baked PNGs (including new cars and routes).
-  const shared = path.join(__dirname, "../aegean_rally/race");
+  const shared = path.join(__dirname, "art/race");
   for (const file of fs.readdirSync(shared)) {
     if (/^(car|route)\d+\.vra$/.test(file))
       fs.copyFileSync(path.join(shared,file),path.join(out,file));
