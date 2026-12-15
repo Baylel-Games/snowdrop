@@ -368,10 +368,6 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         Some(m) => ([2.0, m.swing, m.swing_len, m.half], [m.yard[0], m.yard[1], m.yard_r, 0.0]),
         None => ([scene.streets.is_some() as u32 as f32, pitch[0], pitch[1], 0.0], [block[0], block[1], 0.0, 0.0]),
     };
-    let (ground, ground2) = match scene.frontier {
-        Some(f) => ([4.0, f.road, f.half, f.horizon], [f.rider[0], f.dusk, f.rider[1], f.lift]),
-        None => (ground, ground2),
-    };
     let bg = assets.background;
     let wind = &scene.wind;
     let len = (wind.dir[0] * wind.dir[0] + wind.dir[1] * wind.dir[1]).sqrt().max(1e-6);
@@ -405,7 +401,7 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         light_col,
         water: scene.meadow.as_ref().and_then(|m| m.stream).map_or([0.0; 4], |s| [s.y, s.swing, s.swing_len.max(1.0), s.half]),
         weather: [scene.weather.rain.clamp(0.0, 1.0), scene.weather.fog.clamp(0.0, 1.0), 0.0, 0.0],
-        view: [cam.view[0], cam.view[1], cam.squash, scene.frontier.is_some() as u32 as f32],
+        view: [cam.view[0], cam.view[1], cam.squash, 0.0],
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
         shake: [cam.shake[0].round(), cam.shake[1].round(), 0.0, 0.0],
         light: [light.sin(), -light.cos(), outline as u32 as f32, lit as u32 as f32],
@@ -875,13 +871,8 @@ impl Demo {
             (held(KeyCode::KeyD) + held(KeyCode::ArrowRight) - held(KeyCode::KeyA) - held(KeyCode::ArrowLeft) + pad.mv[0]).clamp(-1.0, 1.0),
             (held(KeyCode::KeyS) + held(KeyCode::ArrowDown) - held(KeyCode::KeyW) - held(KeyCode::ArrowUp) + pad.mv[1]).clamp(-1.0, 1.0),
         );
-        let trail = self.scene.frontier.is_some();
-        if let Some(f) = self.scene.frontier {
-            self.angle = 0.265 * f.overhead;
-            self.tilt = 14.0 + 24.0 * f.overhead;
-        }
         let sprint = held(KeyCode::ShiftLeft) + held(KeyCode::ShiftRight) > 0.0;
-        let still = trail || self.play.as_ref().is_some_and(|play| play.fixed_camera());
+        let still = self.play.as_ref().is_some_and(|play| play.fixed_camera());
         let spin = if still { 0.0 } else { (held(KeyCode::KeyE) - held(KeyCode::KeyQ) + pad.spin).clamp(-1.0, 1.0) };
         if !still {
             self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
@@ -945,14 +936,7 @@ impl Demo {
 
         // The picture is the largest that fits the window at a whole `scale` screen px to the px, drawn in the
         // middle of it: stretched over the whole window, some columns of px would come out narrower than others.
-        if trail {
-            self.scale = self.config.height as f32 / 360.0;
-        }
-        let size = if trail {
-            ((self.config.width as f32 / self.scale).round().max(1.0) as u32, 360)
-        } else {
-            (((self.config.width as f32 / self.scale).floor() as u32).max(1), ((self.config.height as f32 / self.scale).floor() as u32).max(1))
-        };
+        let size = (((self.config.width as f32 / self.scale).floor() as u32).max(1), ((self.config.height as f32 / self.scale).floor() as u32).max(1));
         self.renderer.resize(size);
         let (w, h) = self.renderer.size();
         let on_screen = [(w as f32 * self.scale).min(self.config.width as f32), (h as f32 * self.scale).min(self.config.height as f32)];
@@ -1131,8 +1115,6 @@ impl ApplicationHandler for App<'_> {
                 match code {
                     KeyCode::Escape if !demo.script && demo.play.as_ref().is_some_and(|play| play.has_menu()) => demo.ui_in.back = true,
                     KeyCode::Escape => event_loop.exit(),
-                    KeyCode::KeyE | KeyCode::Enter if demo.scene.frontier.is_some() => demo.pressed[0] = true,
-                    KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.scene.frontier.is_some() => {}
                     KeyCode::KeyJ => {
                         demo.pressed[0] = true;
                         demo.ui_in.accept = true;

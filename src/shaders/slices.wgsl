@@ -41,8 +41,6 @@ const TREAD_SHADE: f32 = 0.55;
 // and what covers it can still be made out. The body is taken for an upright oval BODY px above the feet.
 const BODY: vec2<f32> = vec2<f32>(11.0, 20.0);   // half its width and half its height, with a little room
 const BODY_UP: f32 = 15.0;                        // its middle, px above the feet
-fn body_radius() -> vec2<f32> { return select(BODY, vec2<f32>(45.,43.),g.view.w>.5); }
-fn body_up() -> f32 { return select(BODY_UP,32.+g.ground2.w,g.view.w>.5); }
 
 // Where a place in the world is on screen, as the vertex shader puts an object's anchor.
 fn on_screen(at: vec2<f32>) -> vec2<f32> {
@@ -151,10 +149,10 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   // shadow, not grass that is trodden down anyway, and its quad must come near the body on screen.
   var hides = 0u;
   if (in.ltd.x > 3.0 && (in.misc.w & 256) == 0 && in.ltd.w >= 0.0) {
-    let reach = length(max(abs(lo), abs(hi))) * length(quad) + body_radius().y;
+    let reach = length(max(abs(lo), abs(hi))) * length(quad) + BODY.y;
     let count = min(i32(g.wind2.z), 16);
     for (var i = 0; i < count; i++) {
-      let body = on_screen(g.pushers[i].xy) - vec2<f32>(0.0, body_up());
+      let body = on_screen(g.pushers[i].xy) - vec2<f32>(0.0, BODY_UP);
       let d = c - body;
       if (dot(d, d) < reach * reach) { hides |= 1u << u32(i); }
     }
@@ -205,7 +203,7 @@ fn fs(in: Varying) -> Targets {
       // further than that: then the place on the ground it stands over is nearer the camera than the feet.
       let up = feet.y - in.pos.y;
       if (in.lift <= up + 3.0) { continue; }
-      let d = (in.pos.xy - (feet - vec2<f32>(0.0, body_up()))) / body_radius();
+      let d = (in.pos.xy - (feet - vec2<f32>(0.0, BODY_UP))) / BODY;
       let far = dot(d, d);
       if (far >= 1.0) { continue; }
       // over the middle of the body one pixel in four is left, toward the edge every other one

@@ -34,7 +34,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 
 - Write pictures and recordings to `out/`, which git ignores, and open the PNG: a change that compiles can still look wrong.
 - Frames are 1/60 s. The same flags give the same run, so a frame number from one report can be used in the next.
-- These flags belong to the engine's `app` module, which the field and Last Bend use. Rainstrike and the rally have their
+- These flags belong to the engine's `app` module, which the field uses. Rainstrike and the rally have their
   own `main` and know only what is listed in their READMEs; the rally's `--bench` also takes `--stage N` and `--wav FILE`.
 - `--day T`, `--rain X`, `--fog X`, `--look X,Y`, `--turn DEG` and `--ui NAME` set up what a picture should show.
 
@@ -46,7 +46,6 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | `src/app.rs` | The `Play` trait a game implements, `Setup`, the flags, the window and `--bench` |
 | `src/shaders/` | WGSL. `slices` draws objects, `light` does light, ground and shadows |
 | `examples/field/` | Starter game: a fight in a windy field. Runs from a fresh clone |
-| `examples/west/` | Starter game: Last Bend, a ride with stops. Generate its art first: see its README |
 | `examples/rainstrike/` | Starter game: a brawler in a harbor, with its own camera and ground shader |
 | `examples/viraj/` | Starter game: Aegean Rally. Driving physics, rivals, its own light shader. About 240 MB of art and music; README.md says how to clone without it |
 | `levels/field.json` | The field's level: objects, lights, wind, marks, walls |
@@ -58,7 +57,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 1. Copy `examples/field` to `examples/NAME`. Cargo finds it by itself: `cargo run --release --example NAME`.
 2. In its `main.rs` change the name given to `app::main` and `app::web`, and the scenes in `make`. In `settings.rs`
    change the name given to `SaveStore::new`, or the two games share their saved options.
-3. Keep `game.rs` for a game with fighting; for one about moving and reaching places, take `examples/west/main.rs` as the model.
+3. Keep `game.rs` for a game with fighting; write your own for anything else.
    For driving, read `physics.rs` and `track.rs` in `examples/viraj`, but start from the field: the rally does not use `Play`.
 4. Delete what the game does not use. `reel.rs` is only the field's trailer.
 5. Write `Play::auto` and `Play::report` early. They let the game play itself under `--bench` and say PASS or FAIL,
@@ -81,7 +80,7 @@ New objects: draw them in a page like `art/field-objects.html` with the
 - Only the 16 lights nearest the camera shine, and only when it is dark (`Scene::day`).
 - Music can be Ogg Vorbis, MP3, FLAC or WAV. Opus does not play, even in a file called `.ogg`.
 - Browser builds have no files: read through `susuki::files`, not `std::fs`. Assets, levels and music are packed in.
-- `tools/` is Node without packages; only Last Bend's art needs Python.
+- `tools/` is Node without packages.
 
 ## Browser build
 

@@ -298,26 +298,12 @@ impl Meadow {
     }
 }
 
-/// Side-on desert trail. The shader paints the mesas, sky and trail in world coordinates.
-#[derive(Clone, Copy)]
-pub struct Frontier {
-    /// Blend from a low horizon to a raised three-quarter view.
-    pub overhead: f32,
-    pub road: f32,
-    pub half: f32,
-    pub horizon: f32,
-    pub dusk: f32,
-    pub rider: [f32; 2],
-    pub lift: f32,
-}
-
 pub struct Scene {
     pub objects: Vec<Object>,
     pub world: [f32; 2],
     pub streets: Option<Streets>,
     /// The field scene's ground; `None` everywhere else.
     pub meadow: Option<Meadow>,
-    pub frontier: Option<Frontier>,
     /// A colour for the whole picture that is not the time of day's: when set it is used in its place.
     pub grade: Option<Sky>,
     pub time: f32,
@@ -462,7 +448,6 @@ impl Scene {
             world,
             streets,
             meadow: None,
-            frontier: None,
             grade: None,
             time: 0.0,
             day: None,

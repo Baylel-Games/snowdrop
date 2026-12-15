@@ -14,7 +14,7 @@ for (const game of ["field", "viraj"]) {
 run(process.execPath, ["tools/pack-viraj.js"]);
 run(process.execPath, ["examples/rainstrike/build-web.js", "--site"]);
 fs.mkdirSync(path.join(root, "web/img"), { recursive: true });
-for (const [from, to] of [["docs/logo.svg", "logo.svg"], ["docs/logo.png", "icon.png"], ["docs/social.png", "social.png"], ["docs/field-3.png", "field.png"], ["docs/last-bend.png", "last-bend.png"], ["docs/rainstrike.png", "rainstrike.png"], ["docs/viraj.png", "viraj.png"]]) {
+for (const [from, to] of [["docs/logo.svg", "logo.svg"], ["docs/logo.png", "icon.png"], ["docs/social.png", "social.png"], ["docs/field-3.png", "field.png"], ["docs/rainstrike.png", "rainstrike.png"], ["docs/viraj.png", "viraj.png"]]) {
   fs.copyFileSync(path.join(root, from), path.join(root, "web/img", to));
 }
 console.log("built web/: index.html, play.html, pkg/, img/, rainstrike/");

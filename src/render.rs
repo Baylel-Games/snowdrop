@@ -303,8 +303,7 @@ impl Renderer {
         let slices_module = device.create_shader_module(wgpu::include_wgsl!("shaders/slices.wgsl"));
         let light_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Lighting and landscapes"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}", include_str!("shaders/light.wgsl"),
-                include_str!("shaders/frontier.wgsl"), lighting).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", include_str!("shaders/light.wgsl"), lighting).into()),
         });
         let blit_module = device.create_shader_module(wgpu::include_wgsl!("shaders/blit.wgsl"));
 

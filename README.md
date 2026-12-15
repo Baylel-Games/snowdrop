@@ -20,7 +20,7 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: four starter games, tested on one desktop GPU and briefly in one Chromium
+It is a prototype: three starter games, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
@@ -44,7 +44,6 @@ objects. Starter games are built on it, to play, read and copy
 
 - `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
   the seven bandits waiting there.
-- `examples/west`: Last Bend, a night mail ride at sunset. Its [README](examples/west/README.md) says how to build it.
 - [Rainstrike](examples/rainstrike/), a harbor brawler with six districts, paired throws and a controllable camera.
 - [Aegean Rally](examples/viraj/): 26 cars and ten stages, with suspension and tire physics, rivals, damage, night
   driving and a spoken co-driver.
@@ -116,7 +115,7 @@ stops the script early and reports only the checks it got to (`--shot-frame N` s
 Games can save their own Serde snapshots to a versioned JSON progress slot, with a backup that
 is used when the save is damaged. The same calls write files on the desktop and local storage in
 a browser. See [the save guide](docs/saves.md) and run `cargo run --example save` for a console
-example. Games decide when to save and how to restore; the field keeps only its options, and Last Bend nothing.
+example. Games decide when to save and how to restore; the field keeps only its options.
 
 ## Levels, weather, gamepad, browser
 
