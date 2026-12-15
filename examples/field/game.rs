@@ -8,6 +8,10 @@
 //! A hit takes health, knocks the victim back, flashes it white, throws sparks, a hit flash and blood, shakes the
 //! camera and stops the game clock for a few ticks (hit-stop): actors freeze while particles and the shake go on.
 //!
+//! The player also has three skills. A guard raised just before a cut lands turns it aside and leaves whoever swung
+//! it stunned. A whirl cuts everyone round the player, and a gale is a wave of wind that runs along the ground. The
+//! last two cost spirit, which cuts that land and guards that hold give back.
+//!
 //! `Script` plays a fixed sequence of inputs and checks what happened, for the fight test (`--bench --scene fight-test`).
 
 use snowdrop::assets::Assets;
@@ -15,6 +19,7 @@ use snowdrop::collide::{self, overlap, Arc, Circle, World};
 use snowdrop::effects::Burst;
 use crate::arena::Arena;
 use snowdrop::scene::{facing, Motion, Object, Pusher, Scene, Sprite};
+use std::f32::consts::PI;
 
 /// Seconds in one step of the game.
 pub const TICK: f32 = 1.0 / 120.0;
@@ -44,6 +49,35 @@ const RING: f32 = 62.0;
 const SWING_GAP: f32 = 0.55;
 /// Part of a hit's knockback that still moves someone the hit does not stagger.
 const SHOVE: f32 = 0.3;
+/// Spirit: the most there can be, what the player starts with, and what a cut, a turned blow and a second give.
+pub const SPIRIT: f32 = 3.0;
+const SPIRIT_START: f32 = 2.0;
+const SPIRIT_CUT: f32 = 0.25;
+const SPIRIT_PARRY: f32 = 1.0;
+const SPIRIT_REST: f32 = 0.04;
+/// The whirl: seconds it takes, when in it the blade cuts, how often it goes round, and how it cuts.
+const WHIRL_SECS: f32 = 0.5;
+const WHIRL_CUTS: [f32; 2] = [0.12, 0.34];
+const WHIRL_TURNS: f32 = 2.0;
+const WHIRL: Blow = Blow { reach: 36.0, half_angle: PI, damage: 14.0, knockback: 190.0, spirit: 0.0, breaks: true };
+/// Px a second the whirl's first cut throws: little, so that the second lands too.
+const WHIRL_HOLD: f32 = 45.0;
+/// The gale: seconds before it is let go and until the player is free again, then px a second, px it goes, and how
+/// far to each side it reaches.
+const GALE_WINDUP: f32 = 0.16;
+const GALE_SECS: f32 = 0.36;
+const GALE_SPEED: f32 = 300.0;
+const GALE_RANGE: f32 = 210.0;
+const GALE_RADIUS: f32 = 13.0;
+const GALE: Blow = Blow { reach: 0.0, half_angle: 0.0, damage: 18.0, knockback: 260.0, spirit: 0.0, breaks: true };
+/// The guard: seconds it is up, the part of that at the start in which it turns a blow aside, and seconds from one
+/// guard to the next.
+const GUARD_SECS: f32 = 0.4;
+pub const PARRY_SECS: f32 = 0.24;
+const GUARD_WAIT: f32 = 0.6;
+/// Seconds someone whose blow was turned aside stands stunned.
+pub const STUN_SECS: f32 = 1.1;
+const PARRY_STOP: u32 = 10;
 const PUSH_RADIUS: f32 = 30.0;
 /// Over 1: the grass right beside a fighter lies flat, and the push is still felt further out.
 const PUSH_STRENGTH: f32 = 1.5;
@@ -90,6 +124,40 @@ pub struct Input {
     pub slash: bool,
     /// Dash was pressed since the last frame.
     pub dash: bool,
+    /// The skills pressed since the last frame, by `Skill`.
+    pub skills: [bool; 3],
+}
+
+/// The player's skills, in the order of `Input::skills`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Skill {
+    Whirl,
+    Gale,
+    Guard,
+}
+
+/// How a cut lands.
+#[derive(Clone, Copy)]
+struct Blow {
+    reach: f32,
+    half_angle: f32,
+    damage: f32,
+    knockback: f32,
+    /// What the player gets for landing it.
+    spirit: f32,
+    /// It staggers whoever it hits, poise or not.
+    breaks: bool,
+}
+
+/// A wave of wind on its way.
+struct Gale {
+    by: usize,
+    pos: V,
+    dir: V,
+    gone: f32,
+    /// Ticks it has run, and who it has hit: it passes through them and hits each once.
+    ticks: u32,
+    hit: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,6 +168,19 @@ pub enum State {
     Dash,
     Hurt,
     Dead,
+    Whirl,
+    Gale,
+    Guard,
+}
+
+impl State {
+    /// Which of the six drawn animations shows it: the skills are drawn with the swing's.
+    fn look(self) -> usize {
+        match self {
+            State::Whirl | State::Gale | State::Guard => State::Slash as usize,
+            other => other as usize,
+        }
+    }
 }
 
 /// The numbers of one kind of fighter.
@@ -192,6 +273,10 @@ pub struct Actor {
     /// Seconds left of `Fighter::poise` and of `Fighter::mercy`.
     poise: f32,
     mercy: f32,
+    /// Seconds longer than usual that it stands hurt: its blow was turned aside.
+    pub stun: f32,
+    /// Cuts this whirl has made.
+    cuts: usize,
 }
 
 impl Actor {
@@ -220,6 +305,15 @@ pub enum What {
     /// A swing that met no one but a solid object (index into `World::colliders`).
     Clang { by: usize, on: usize },
     Dash { by: usize },
+    Whirl { by: usize },
+    /// The wave leaves the blade.
+    Gale { by: usize },
+    /// The guard goes up.
+    Guard { by: usize },
+    /// `by` turned aside a blow of `on`.
+    Parry { by: usize, on: usize },
+    /// A skill was asked for without the spirit for it.
+    Refused { by: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -252,8 +346,14 @@ pub struct Game {
     wish: V,
     want_slash: f32,
     want_dash: f32,
-    /// Sprite sheets of the effects, where they exist: slash, spark, dust, blood, hit.
-    kinds: [Option<usize>; 5],
+    want_skill: [f32; 3],
+    /// What whirls and gales are paid with, 0 to `SPIRIT`.
+    pub spirit: f32,
+    /// Seconds until the guard may go up again.
+    guard_wait: f32,
+    gales: Vec<Gale>,
+    /// Sprite sheets of the effects, where they exist: slash, spark, dust, blood, hit, petal.
+    kinds: [Option<usize>; 6],
     /// Height of the slash sheet's arc above its pivot: the picture is turned about the pivot, so this is undone.
     slash_rise: f32,
     /// The camera's turn at the last `update`: `sync` lays the dead out by how the picture shows them.
@@ -266,7 +366,7 @@ pub struct Game {
 impl Game {
     pub fn new(assets: &Assets, world: World) -> Game {
         let set = &assets.sprites;
-        let kinds = ["slash", "spark", "dust", "blood", "hit"].map(|id| set.sheet(id));
+        let kinds = ["slash", "spark", "dust", "blood", "hit", "petal"].map(|id| set.sheet(id));
         Game {
             actors: Vec::new(),
             player: 0,
@@ -281,6 +381,10 @@ impl Game {
             wish: [0.0, 0.0],
             want_slash: -1.0,
             want_dash: -1.0,
+            want_skill: [-1.0; 3],
+            spirit: SPIRIT_START,
+            guard_wait: 0.0,
+            gales: Vec::new(),
             kinds,
             slash_rise: kinds[0].map_or(0.0, |k| set.sheets[k].height),
             cam_angle: 0.0,
@@ -362,6 +466,8 @@ impl Game {
             dash_wait: 0.0,
             poise: 0.0,
             mercy: 0.0,
+            stun: 0.0,
+            cuts: 0,
         });
         Ok(self.actors.len() - 1)
     }
@@ -389,6 +495,9 @@ impl Game {
         if input.dash {
             self.want_dash = 0.0;
         }
+        for (want, _) in self.want_skill.iter_mut().zip(input.skills).filter(|(_, pressed)| *pressed) {
+            *want = 0.0;
+        }
         self.owed += dt;
         // the small allowance keeps 1/60 s from being one tick now and three the next
         while self.owed >= TICK - 1e-5 {
@@ -414,7 +523,9 @@ impl Game {
         let dt = TICK;
         self.ticks += 1;
         self.time += dt;
-        for wait in [&mut self.want_slash, &mut self.want_dash] {
+        self.spirit = (self.spirit + SPIRIT_REST * dt).min(SPIRIT);
+        self.guard_wait -= dt;
+        for wait in [&mut self.want_slash, &mut self.want_dash].into_iter().chain(&mut self.want_skill) {
             if *wait >= 0.0 {
                 *wait += dt;
                 if *wait > BUFFER {
@@ -427,6 +538,8 @@ impl Game {
         self.swing_wait -= dt;
         self.engage(prey);
         let (mut strikes, mut arcs) = (Vec::new(), Vec::new());
+        let (mut whirls, mut loosed) = (Vec::new(), Vec::new());
+        let skilled = self.start_skill();
         for i in 0..self.actors.len() {
             // what it wants: where to go (length up to 1), to slash, to dash
             let (wish, slash, dash) = if i == self.player {
@@ -438,6 +551,8 @@ impl Game {
                 }
                 wants
             };
+            // a skill that starts on this tick goes before a swing or a dash
+            let (slash, dash) = (slash && !(skilled && i == self.player), dash && !(skilled && i == self.player));
             let moving = len(wish) > 0.1;
             let mut dust = false;
             let a = &mut self.actors[i];
@@ -510,7 +625,43 @@ impl Game {
                 }
                 State::Hurt => {
                     a.vel = mul(a.vel, (-FRICTION * dt).exp());
-                    if a.state_time >= HURT_SECS {
+                    if a.state_time >= HURT_SECS + a.stun {
+                        a.stun = 0.0;
+                        a.enter(State::Idle);
+                    }
+                }
+                State::Whirl => {
+                    a.vel = add(a.vel, mul(sub(mul(wish, a.kind.run * 0.6), a.vel), (14.0 * dt).min(1.0)));
+                    if WHIRL_CUTS.get(a.cuts).is_some_and(|&at| a.state_time >= at) {
+                        a.cuts += 1;
+                        whirls.push(i);
+                    }
+                    // the arc is thrown again and again as the blade comes round
+                    if self.ticks % 7 == 0 {
+                        arcs.push(i);
+                    }
+                    dust |= a.cuts == 1 && a.state_time - dt < WHIRL_CUTS[0];
+                    if a.state_time >= WHIRL_SECS {
+                        a.enter(State::Idle);
+                    }
+                }
+                State::Gale => {
+                    a.vel = mul(a.vel, (-FRICTION * 2.0 * dt).exp());
+                    if a.state_time >= GALE_WINDUP && !a.struck {
+                        a.struck = true;
+                        // it leans back from what it lets go
+                        a.vel = mul(a.facing, -60.0);
+                        loosed.push(i);
+                        arcs.push(i);
+                        dust = true;
+                    }
+                    if a.state_time >= GALE_SECS {
+                        a.enter(State::Idle);
+                    }
+                }
+                State::Guard => {
+                    a.vel = mul(a.vel, (-FRICTION * 2.0 * dt).exp());
+                    if a.state_time >= GUARD_SECS {
                         a.enter(State::Idle);
                     }
                 }
@@ -545,14 +696,128 @@ impl Game {
         (self.living, self.circles) = (living, circles);
 
         for i in arcs {
-            self.arc(scene, i, cam_angle);
+            let a = &self.actors[i];
+            let (pos, face) = (a.pos, turned(a.facing, spun(a)));
+            self.arc(scene, pos, face, cam_angle, ARC_SECS, 1.0);
         }
+        for i in whirls {
+            if self.actors[i].state == State::Whirl {
+                let last = self.actors[i].cuts == WHIRL_CUTS.len();
+                self.strike(scene, i, Blow { knockback: if last { WHIRL.knockback } else { WHIRL_HOLD }, ..WHIRL });
+            }
+        }
+        for i in loosed {
+            let a = &self.actors[i];
+            self.gales.push(Gale { by: i, pos: add(a.pos, mul(a.facing, 8.0)), dir: a.facing, gone: 0.0, ticks: 0, hit: Vec::new() });
+            scene.shake.kick(1.5);
+            self.note(What::Gale { by: i });
+        }
+        self.run_gales(scene, cam_angle);
         for i in strikes {
             // a swing whose owner was cut down or staggered earlier in this same tick does not land
             if self.actors[i].state == State::Slash {
-                self.strike(scene, i);
+                let k = self.actors[i].kind;
+                self.strike(scene, i, Blow { reach: k.reach, half_angle: k.half_angle, damage: k.damage, knockback: k.knockback, spirit: SPIRIT_CUT, breaks: false });
             }
         }
+    }
+
+    /// Starts the skill the player asked for, if they are free to and can pay for it.
+    fn start_skill(&mut self) -> bool {
+        let i = self.player;
+        let Some(a) = self.actors.get(i) else { return false };
+        // like a dash, a skill may cut short what is left of a swing once it has cut
+        if !(matches!(a.state, State::Idle | State::Run) || (a.state == State::Slash && a.struck)) {
+            return false;
+        }
+        let pos = a.pos;
+        for (n, skill) in [Skill::Whirl, Skill::Gale, Skill::Guard].into_iter().enumerate() {
+            if self.want_skill[n] < 0.0 {
+                continue;
+            }
+            if skill == Skill::Guard {
+                // pressed early, it goes up as soon as it may
+                if self.guard_wait > 0.0 {
+                    continue;
+                }
+                self.guard_wait = GUARD_WAIT;
+            } else if self.spirit < 1.0 {
+                self.want_skill[n] = -1.0;
+                self.note(What::Refused { by: i });
+                continue;
+            } else {
+                self.spirit -= 1.0;
+            }
+            self.want_skill = [-1.0; 3];
+            (self.want_slash, self.want_dash) = (-1.0, -1.0);
+            let wish = self.wish;
+            let a = &mut self.actors[i];
+            a.facing = unit(wish, a.facing);
+            (a.state_time, a.struck, a.arced, a.cuts) = (0.0, false, false, 0);
+            match skill {
+                Skill::Whirl => {
+                    a.state = State::Whirl;
+                    // hits hurt, but do not stop it
+                    a.poise = WHIRL_SECS;
+                    self.note(What::Whirl { by: i });
+                }
+                Skill::Gale => {
+                    a.state = State::Gale;
+                    self.aim_within(i, GALE_RANGE * 0.8, 0.8);
+                }
+                Skill::Guard => {
+                    a.state = State::Guard;
+                    // it turns to whoever is about to cut, or else to the nearest
+                    let team = a.team;
+                    let key = |o: &Actor| len(sub(o.pos, pos)) + if o.state == State::Slash && !o.struck { 0.0 } else { 100.0 };
+                    let threat = self.actors.iter().filter(|o| o.alive() && o.team != team && len(sub(o.pos, pos)) < 70.0);
+                    if let Some(at) = threat.min_by(|a, b| key(a).total_cmp(&key(b))).map(|o| o.pos) {
+                        self.actors[i].facing = unit(sub(at, pos), self.actors[i].facing);
+                    }
+                    self.note(What::Guard { by: i });
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Moves the gales on by a tick: each runs along the ground until it has gone its way or meets something solid.
+    fn run_gales(&mut self, scene: &mut Scene, cam_angle: f32) {
+        let mut gales = std::mem::take(&mut self.gales);
+        gales.retain_mut(|g| {
+            let moved = self.world.move_circle(g.pos, mul(g.dir, GALE_SPEED * TICK), 5.0, [0.0, 24.0]);
+            g.pos = moved.pos;
+            g.gone += GALE_SPEED * TICK;
+            g.ticks += 1;
+            let team = self.actors[g.by].team;
+            for j in 0..self.actors.len() {
+                let v = &self.actors[j];
+                if v.team == team || !v.alive() || v.mercy > 0.0 || g.hit.contains(&j) || len(sub(v.pos, g.pos)) > GALE_RADIUS + v.kind.radius {
+                    continue;
+                }
+                g.hit.push(j);
+                self.hit(scene, g.by, j, GALE, sub(g.pos, mul(g.dir, 20.0)));
+            }
+            // a blade of wind, drawn anew as it goes, with what it tears up behind it
+            if g.ticks % 6 == 1 {
+                self.arc(scene, g.pos, g.dir, cam_angle, 0.16, 1.0 + 0.5 * g.gone / GALE_RANGE);
+            }
+            for (kind, every, count) in [(self.kinds[2], 5, 2), (self.kinds[5], 7, 2)] {
+                if let (Some(kind), true) = (kind, g.ticks % every == 0) {
+                    let shape = Burst { dir: g.dir, cone: 0.9, speed: [30.0, 130.0], scatter: GALE_RADIUS, ..scene.effects.preset(kind) };
+                    scene.effects.burst_with(kind, g.pos, 4.0, count, &shape);
+                }
+            }
+            if moved.hit.is_some() {
+                if let Some(dust) = self.kinds[2] {
+                    scene.effects.burst(dust, g.pos, 6.0, 10);
+                }
+                return false;
+            }
+            g.gone < GALE_RANGE
+        });
+        self.gales = gales;
     }
 
     /// Chooses who fights: the `FRONT` nearest enemies that are awake close with the player and keep at it until
@@ -580,13 +845,18 @@ impl Game {
     /// Turns a player who is starting a swing toward an enemy that is near and roughly ahead, so a swing with
     /// the keyboard's eight directions still lands.
     fn aim(&mut self, i: usize) {
-        let (pos, face, team, reach) = (self.actors[i].pos, self.actors[i].facing, self.actors[i].team, self.actors[i].kind.reach);
+        // within about 70 degrees of where they look
+        self.aim_within(i, self.actors[i].kind.reach * 1.5, 0.34);
+    }
+
+    /// The same for any distance, and for enemies whose direction has at least this cosine with where they look.
+    fn aim_within(&mut self, i: usize, reach: f32, cos: f32) {
+        let (pos, face, team) = (self.actors[i].pos, self.actors[i].facing, self.actors[i].team);
         let mut best: Option<(f32, V)> = None;
         for other in self.actors.iter().filter(|o| o.alive() && o.team != team) {
             let d = sub(other.pos, pos);
             let l = len(d);
-            // within about 70 degrees of where they look
-            if l > 1e-3 && l < reach * 1.5 && dot(d, face) > l * 0.34 && best.is_none_or(|b| l < b.0) {
+            if l > 1e-3 && l < reach && dot(d, face) > l * cos && best.is_none_or(|b| l < b.0) {
                 best = Some((l, mul(d, 1.0 / l)));
             }
         }
@@ -595,24 +865,24 @@ impl Game {
         }
     }
 
-    /// Throws the slash arc of actor `i`'s swing.
-    fn arc(&mut self, scene: &mut Scene, i: usize, cam_angle: f32) {
+    /// Throws the slash arc of a swing at `pos` that faces `face`.
+    fn arc(&self, scene: &mut Scene, pos: V, face: V, cam_angle: f32, secs: f32, size: f32) {
         let Some(kind) = self.kinds[0] else { return };
-        let (pos, face) = (self.actors[i].pos, self.actors[i].facing);
         // The picture shows an arc in front of somebody facing down the screen, so it is turned to where the
         // swinger faces on screen. It turns about its pivot, which is at the feet while the arc is drawn
         // `slash_rise` px above them: the lift and a step sideways put the arc's middle back at chest height.
         let spin = facing(world_to_screen(face, cam_angle));
-        let aside = screen_to_world([-self.slash_rise * spin.sin(), 0.0], cam_angle);
-        let shape = Burst { angle: spin, life: [ARC_SECS, ARC_SECS], ..scene.effects.preset(kind) };
-        scene.effects.burst_with(kind, add(pos, aside), CHEST - self.slash_rise * spin.cos(), 1, &shape);
+        let rise = self.slash_rise * size;
+        let aside = screen_to_world([-rise * spin.sin(), 0.0], cam_angle);
+        let shape = Burst { angle: spin, life: [secs, secs], size: [size, size], ..scene.effects.preset(kind) };
+        scene.effects.burst_with(kind, add(pos, aside), CHEST - rise * spin.cos(), 1, &shape);
     }
 
     /// The moment actor `i`'s swing cuts: hits whoever it reaches.
-    fn strike(&mut self, scene: &mut Scene, i: usize) {
+    fn strike(&mut self, scene: &mut Scene, i: usize, blow: Blow) {
         let a = &self.actors[i];
         let (team, pos, face) = (a.team, a.pos, a.facing);
-        let arc = Arc { origin: pos, dir: face, reach: a.kind.reach, half_angle: a.kind.half_angle, z: a.z() };
+        let arc = Arc { origin: pos, dir: face, reach: blow.reach, half_angle: blow.half_angle, z: a.z() };
         self.note(What::Swing { by: i });
         let mut any = false;
         for j in 0..self.actors.len() {
@@ -622,11 +892,15 @@ impl Game {
                 continue;
             }
             if arc.hits_circle(v.pos, v.kind.radius) {
-                self.hit(scene, i, j);
+                if v.state == State::Guard && v.state_time <= PARRY_SECS {
+                    self.parry(scene, j, i);
+                } else {
+                    self.hit(scene, i, j, blow, pos);
+                }
                 any = true;
             }
         }
-        if !any {
+        if !any && blow.half_angle < PI {
             if let Some(&on) = self.world.arc_hits(&arc).first() {
                 // steel on stone: sparks thrown back at the swinger from where the blade stops
                 let c = &self.world.colliders[on];
@@ -641,12 +915,44 @@ impl Game {
         }
     }
 
-    fn hit(&mut self, scene: &mut Scene, by: usize, on: usize) {
-        let (from, face, kind) = (self.actors[by].pos, self.actors[by].facing, self.actors[by].kind);
+    /// `by`'s guard meets `on`'s blow: `on` is thrown back stunned, and `by` is free to answer at once.
+    fn parry(&mut self, scene: &mut Scene, by: usize, on: usize) {
+        let (from, face) = (self.actors[by].pos, self.actors[by].facing);
+        let v = &mut self.actors[on];
+        let away = unit(sub(v.pos, from), face);
+        v.vel = mul(away, 90.0);
+        (v.state, v.state_time, v.stun, v.poise, v.flash) = (State::Hurt, 0.0, STUN_SECS, 0.0, 0.8);
+        v.struck = true;
+        let at = add(from, mul(away, 10.0));
+        let p = &mut self.actors[by];
+        p.enter(State::Idle);
+        p.mercy = p.mercy.max(0.35);
+        if by == self.player {
+            self.spirit = (self.spirit + SPIRIT_PARRY).min(SPIRIT);
+            self.guard_wait = 0.0;
+        }
+        self.stop = self.stop.max(PARRY_STOP);
+        scene.shake.kick(2.5);
+        if let Some(spark) = self.kinds[1] {
+            let shape = Burst { dir: away, cone: 2.2, speed: [50.0, 150.0], ..scene.effects.preset(spark) };
+            scene.effects.burst_with(spark, at, CHEST + 2.0, 16, &shape);
+        }
+        if let Some(flash) = self.kinds[4] {
+            scene.effects.burst(flash, at, CHEST + 2.0, 1);
+        }
+        self.note(What::Parry { by, on });
+    }
+
+    /// `kind` lands on `on`, who is thrown away from `from`.
+    fn hit(&mut self, scene: &mut Scene, by: usize, on: usize, kind: Blow, from: V) {
+        let face = self.actors[by].facing;
+        if by == self.player {
+            self.spirit = (self.spirit + kind.spirit).min(SPIRIT);
+        }
         let v = &mut self.actors[on];
         let died = v.health <= kind.damage;
         // someone with poise left takes the hit standing: it hurts, it shoves, it does not stop what they are doing
-        let stagger = died || v.poise <= 0.0;
+        let stagger = died || v.poise <= 0.0 || kind.breaks;
         // a swing that is cut short never cuts: if its arc is already in the air (it is thrown ARC_LEAD early), take
         // it back
         if let (true, true, Some(slash)) = (stagger, v.state == State::Slash && v.arced && !v.struck, self.kinds[0]) {
@@ -662,6 +968,7 @@ impl Game {
             v.struck = true;
             v.state = if died { State::Dead } else { State::Hurt };
             v.state_time = 0.0;
+            v.stun = 0.0;
             v.poise = v.kind.poise;
         } else {
             v.vel = add(v.vel, mul(away, kind.knockback * SHOVE));
@@ -689,27 +996,38 @@ impl Game {
         self.note(What::Hit { by, on, died });
     }
 
-    /// Writes the actors into the scene: their sprites, and a pusher for each one alive (the player first, since
-    /// only the first 16 pushers reach the GPU).
+    /// Writes the actors into the scene: their sprites, and a pusher for each one alive and each gale (the player
+    /// first, then the gales, since only the first 16 pushers reach the GPU).
     fn sync(&self, scene: &mut Scene) {
         scene.pushers.clear();
-        let order = std::iter::once(self.player).chain((0..self.actors.len()).filter(|&i| i != self.player));
-        for a in order.filter_map(|i| self.actors.get(i)) {
-            if a.alive() {
-                scene.pushers.push(Pusher { pos: a.pos, radius: PUSH_RADIUS, strength: PUSH_STRENGTH });
-            }
-        }
+        let push = |a: &Actor| Pusher { pos: a.pos, radius: PUSH_RADIUS, strength: PUSH_STRENGTH };
+        scene.pushers.extend(self.actors.get(self.player).filter(|a| a.alive()).map(push));
+        scene.pushers.extend(self.gales.iter().map(|g| Pusher { pos: g.pos, radius: PUSH_RADIUS * 1.3, strength: PUSH_STRENGTH * 1.4 }));
+        scene.pushers.extend(self.actors.iter().enumerate().filter(|(i, a)| *i != self.player && a.alive()).map(|(_, a)| push(a)));
         let now = scene.time;
         for a in &self.actors {
             // the sword is held back through an enemy's warning, then the swing plays; during the warning it glints
-            let time = if a.state == State::Slash { (a.state_time - a.kind.hold).max(0.0) } else { a.state_time };
-            let tell = if a.state == State::Slash && a.state_time < a.kind.hold { 0.35 } else { 0.0 };
+            // the skills are shown with the swing: the whirl has the blade out all the way round, the guard holds it up
+            let time = match a.state {
+                State::Slash => (a.state_time - a.kind.hold).max(0.0),
+                State::Whirl => a.kind.windup,
+                State::Guard => a.state_time.min(a.kind.windup * 0.6),
+                _ => a.state_time,
+            };
+            let tell = match a.state {
+                State::Slash if a.state_time < a.kind.hold => 0.35,
+                State::Guard if a.state_time < PARRY_SECS => 0.3,
+                // stunned: it blinks until it is over
+                State::Hurt if a.stun > 0.0 => 0.15 + 0.15 * (a.state_time * 16.0).sin(),
+                _ => 0.0,
+            };
+            let face = turned(a.facing, spun(a));
             if let Some((index, defs, lens)) = a.body {
                 let Some(o) = scene.objects.get_mut(index) else { continue };
-                let def = lens[a.state as usize];
-                o.def = defs[a.state as usize];
+                let def = lens[a.state.look()];
+                o.def = defs[a.state.look()];
                 o.pos = a.pos;
-                o.turn = facing(a.facing);
+                o.turn = facing(face);
                 // standing and running go round and round; everything else plays once and stays on its last frame
                 let shown = if matches!(a.state, State::Idle | State::Run) { time } else { time.min((def.0 as f32 - 0.5) / def.1) };
                 o.phase = shown - now;
@@ -718,7 +1036,7 @@ impl Game {
             }
             let Some(s) = scene.sprites.get_mut(a.sprite) else { continue };
             s.pos = a.pos;
-            s.turn = facing(a.facing);
+            s.turn = facing(face);
             s.tint = [255; 4];
             if a.state == State::Dead {
                 // A body that falls straight up or down the picture lies like a standing figure: it falls an eighth
@@ -731,14 +1049,21 @@ impl Game {
                 let k = ((a.state_time - 0.45) / 0.6).clamp(0.0, 1.0);
                 s.tint = [(255.0 - 105.0 * k) as u8, (255.0 - 115.0 * k) as u8, (255.0 - 95.0 * k) as u8, 255];
             }
-            s.anim = a.anims[a.state as usize];
-            // the sword is held back through an enemy's warning, then the swing plays
-            s.time = if a.state == State::Slash { (a.state_time - a.kind.hold).max(0.0) } else { a.state_time };
-            // during the warning it glints, so the swing can be seen coming
-            let tell = if a.state == State::Slash && a.state_time < a.kind.hold { 0.35 } else { 0.0 };
+            s.anim = a.anims[a.state.look()];
+            s.time = time;
             s.flash = a.flash.max(tell);
         }
     }
+}
+
+/// How far a whirling fighter has turned past where it faces, in radians.
+fn spun(a: &Actor) -> f32 {
+    if a.state == State::Whirl { a.state_time / WHIRL_SECS * WHIRL_TURNS * 2.0 * PI } else { 0.0 }
+}
+
+fn turned(v: V, by: f32) -> V {
+    let (s, c) = by.sin_cos();
+    [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
 }
 
 /// An enemy's thoughts for one tick: where to go, and whether to swing.
@@ -829,16 +1154,27 @@ impl Auto {
         let go = |to: V| world_to_screen(unit(sub(to, pos), [0.0, 0.0]), cam_angle);
         let mut input = Input::default();
         let foe = game.actors.iter().filter(|a| a.alive() && a.team != team).map(|a| (len(sub(a.pos, pos)), a.pos)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let crowd = game.actors.iter().filter(|a| a.alive() && a.team != team && len(sub(a.pos, pos)) < WHIRL.reach).count();
         // a sword held back within reach of it: the warning before an enemy's cut
         let threat = game.actors.iter().find(|a| {
             a.alive() && a.team != team && a.state == State::Slash && !a.struck && a.state_time > a.kind.hold * 0.5 && len(sub(a.pos, pos)) < a.kind.reach + a.kind.radius + 14.0
         });
         if !p.alive() {
             self.after += 1;
-        } else if let Some(at) = threat.map(|a| a.pos) {
-            // get out from under it: dash away if a dash is to be had, walk away if not
-            input.mv = world_to_screen(unit(sub(pos, at), [1.0, 0.0]), cam_angle);
-            input.dash = true;
+        } else if let Some((at, cut_in)) = threat.map(|a| (a.pos, a.kind.hold + a.kind.windup - a.state_time)) {
+            if p.dash_wait > 0.0 && game.guard_wait <= 0.0 {
+                // no dash to be had: turn the blow aside, at the moment it comes
+                input.skills[Skill::Guard as usize] = cut_in < PARRY_SECS * 0.6;
+            } else {
+                // get out from under it: dash away if a dash is to be had, walk away if not
+                input.mv = world_to_screen(unit(sub(pos, at), [1.0, 0.0]), cam_angle);
+                input.dash = true;
+            }
+        } else if game.spirit >= 1.0 && crowd >= 2 {
+            input.skills[Skill::Whirl as usize] = true;
+        } else if let Some((_, at)) = foe.filter(|f| game.spirit >= 2.0 && f.0 > 60.0 && f.0 < 120.0) {
+            input.mv = go(at);
+            input.skills[Skill::Gale as usize] = true;
         } else if let Some((far, at)) = foe.filter(|f| f.0 < 80.0) {
             // close with them from the side they are on, as the picture shows it (a foe straight above or below
             // is half hidden), and keep swinging; after a second in reach, swing from wherever it stands
@@ -877,6 +1213,9 @@ impl Auto {
                 What::Hit { by, died, .. } if by == me => self.marks.push((self.frames, if died { "the player's killing blow".to_string() } else { "the player's swing hits".to_string() })),
                 What::Hit { on, .. } if on == me => self.marks.push((self.frames, format!("the player is hit: health {}", game.actors[me].health))),
                 What::Dash { .. } => self.marks.push((self.frames, "the player dashes".to_string())),
+                What::Whirl { .. } => self.marks.push((self.frames, "the player whirls".to_string())),
+                What::Gale { .. } => self.marks.push((self.frames, "the player looses a gale".to_string())),
+                What::Parry { .. } => self.marks.push((self.frames, "the player turns a blow aside".to_string())),
                 _ => {}
             }
         }
@@ -934,9 +1273,11 @@ pub struct Script {
     held: bool,
     woke: Option<usize>,
     wound: Option<usize>,
+    /// The two bandits a skill is tried on.
+    pair: [usize; 2],
 }
 
-const PHASES: usize = 6;
+const PHASES: usize = 10;
 
 impl Script {
     pub fn new(arena: &Arena, dummy: usize) -> Script {
@@ -962,6 +1303,7 @@ impl Script {
             held: true,
             woke: None,
             wound: None,
+            pair: [0, 0],
         }
     }
 
@@ -1026,8 +1368,35 @@ impl Script {
                     input.slash = true;
                 }
             }
+            // a guard raised as the bandit of phase 4 cuts
+            6 => {
+                let cut_in = self.enemy.map(|i| &game.actors[i]).filter(|e| e.state == State::Slash && !e.struck).map(|e| e.kind.hold + e.kind.windup - e.state_time);
+                input.skills[Skill::Guard as usize] = cut_in.is_some_and(|s| s < 0.1) && step == 0;
+            }
+            // a whirl between two, a gale at two in a row, and one more with nothing to pay for it
+            7 => input.skills[Skill::Whirl as usize] = t == 2,
+            8 => {
+                input.mv = if t == 2 { go(add(pos, [1.0, 0.0])) } else { [0.0, 0.0] };
+                input.skills[Skill::Gale as usize] = t == 2;
+            }
+            9 => input.skills[Skill::Gale as usize] = t == 2,
             // stand still and let a bandit come
             _ => {}
+        }
+        if matches!(self.phase, 7 | 8) && t == 0 {
+            // two bandits who only stand there: either side of the player, or one behind the other
+            let at = if self.phase == 7 { [[-24.0, 4.0], [24.0, -4.0]] } else { [[60.0, 0.0], [110.0, 0.0]] };
+            for e in game.actors.iter_mut().filter(|a| a.team != 0) {
+                (e.state, e.health) = (State::Dead, 0.0);
+            }
+            self.pair = at.map(|at| game.spawn(assets, scene, &BANDIT, add(pos, at), 1, None).unwrap_or(0));
+            game.spirit = 1.0;
+        }
+        if self.phase == 6 && t == 0 {
+            game.spirit = 1.0;
+        }
+        if self.phase == 9 && t == 0 {
+            game.spirit = 0.5;
         }
         if self.phase == 4 && t == 0 {
             let at = game.world.push_out([pos[0] - 70.0, pos[1]], BANDIT.radius, z);
@@ -1195,15 +1564,59 @@ impl Script {
                     self.next();
                 }
             }
-            _ => {
+            5 => {
                 let living = game.actors.iter().filter(|a| a.alive()).count();
                 self.check(
                     "every living actor is a grass pusher",
                     scene.pushers.len() == living && scene.pushers.first().is_some_and(|q| q.pos == p.pos),
                     format!("{} pushers for {living} living actors, the first at the player", scene.pushers.len()),
                 );
+                self.health = p.health;
+                self.from = [1.0, 0.0];
                 self.next();
             }
+            6 => {
+                let turned = news().find_map(|e| if let What::Parry { on, .. } = e.what { Some(on) } else { None });
+                if let (0, Some(on)) = (step, turned) {
+                    let e = &game.actors[on];
+                    self.marks.push((frame, "the guard turns the blow aside".to_string()));
+                    self.check(
+                        "a guard raised in time turns a blow aside",
+                        p.health == self.health && e.state == State::Hurt && e.stun == STUN_SECS && game.spirit > self.from[0] + 0.5,
+                        format!("player health still {}, the bandit is {:?} for {:.1} s more, spirit {:.2} to {:.2}", p.health, e.state, HURT_SECS + e.stun, self.from[0], game.spirit),
+                    );
+                    self.step = 1;
+                    self.t = 0;
+                } else if step == 1 && t == 60 {
+                    let e = self.enemy.map(|i| &game.actors[i]);
+                    self.check(
+                        "and leaves its owner stunned",
+                        e.is_some_and(|e| e.state == State::Hurt) && p.health == self.health,
+                        format!("a second later the bandit is {:?}", e.map(|e| e.state)),
+                    );
+                    self.next();
+                } else if step == 0 && t > 400 {
+                    self.check("a guard raised in time turns a blow aside", false, "no blow was turned aside in 400 frames".to_string());
+                    self.next();
+                }
+            }
+            7 | 8 if t == 80 => {
+                let hits = self.pair.map(|e| game.events.iter().filter(|h| matches!(h.what, What::Hit { by, on, .. } if by == me && on == e)).count());
+                let left = self.pair.map(|e| game.actors[e].health);
+                let (name, want, blow) = if self.phase == 7 { ("a whirl cuts on both sides", 2, WHIRL) } else { ("a gale passes through everyone in its way, hitting each once", 1, GALE) };
+                self.check(
+                    name,
+                    (0..2).all(|k| hits[k] == want && left[k] == BANDIT.health - blow.damage * hits[k] as f32) && game.spirit < 0.2,
+                    format!("hits {hits:?}, health left {left:?} of {}, spirit 1 to {:.2}", BANDIT.health, game.spirit),
+                );
+                self.next();
+            }
+            9 if t == 10 => {
+                let refused = game.events.iter().any(|e| matches!(e.what, What::Refused { .. }));
+                self.check("a gale needs spirit", refused && game.gales.is_empty() && p.state == State::Idle, format!("asked for one with {:.2} spirit: refused {refused}", game.spirit));
+                self.next();
+            }
+            _ => {}
         }
     }
 

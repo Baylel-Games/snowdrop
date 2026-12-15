@@ -5,6 +5,7 @@
 use crate::assets::{self, Assets};
 use crate::pad::Pads;
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
+use crate::sound::Sound;
 use crate::scene::{Camera, Options, Scene};
 use crate::sprites;
 use crate::ui::{Ui, UiInput};
@@ -46,13 +47,15 @@ pub const OPTIONS: &str = "\
   --script          window, in a game: let the script or the stand-in player play instead of the keys
   --count N         objects in the scene, where the scene takes a number
   --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists)
+  --wav FILE        --bench, in a game with sound: write what would be heard to this file
+  --mute            start with the sound off. In a window M turns it on and off
   --tilt DEG        how steeply the camera looks down, in degrees above the ground (default 48.6, or what the scene asks for; 90 is straight
                     down, 25 the lowest). In a window T and G change it
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
   --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
   --ui NAME         field: show this screen from the start, for pictures: title, pause, won or lost
-  --pack FILE       write the assets and levels/ into one file for a browser build (see tools/build-web.js)
+  --pack FILE       write the assets, levels/ and music/ into one file for a browser build (see tools/build-web.js)
   --turn DEG        --bench with a still or following camera: turn the camera, which otherwise looks straight on
   --look X,Y        the same: move the camera this many world px from where it would be
   --no-shake        --bench: keep the camera steady when a hit lands
@@ -70,11 +73,12 @@ pub const OPTIONS: &str = "\
   --no-light        skip lighting and halos
   --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default assets)
 
-Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, B weather, L lighting, O outline, Esc quit.
+Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, B weather, M sound, L lighting, O outline, Esc quit.
 Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger is the first
-action, B or a bumper the second, Start starts again.
+action, B or a bumper the second, Y, a press of the right stick and the left trigger a game's three skills, Start
+starts again.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
-Space or Shift act, Q/E turn the camera, which follows the player, R starts again. 1-4, 0, L, O and Esc as above.";
+Space or Shift act, K or V, I or C, and F or the right mouse button are its skills, Q/E turn the camera, which follows the player, R starts again. 1-4, 0, L, O and Esc as above.";
 
 pub struct Args {
     pub bench: bool,
@@ -100,6 +104,8 @@ pub struct Args {
     pub ui: Option<String>,
     pub rain: Option<f32>,
     pub fog: Option<f32>,
+    pub wav: Option<PathBuf>,
+    pub mute: bool,
     pub frames: Option<usize>,
     pub size: (u32, u32),
     pub scale: Option<f32>,
@@ -142,6 +148,8 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
         ui: None,
         rain: None,
         fog: None,
+        wav: None,
+        mute: false,
         frames: None,
         size: (960, 540),
         scale: None,
@@ -165,6 +173,8 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
             "--bottom-up" => a.top_first = false,
             "--no-light" => a.lit = false,
             "--no-shake" => a.shake = false,
+            "--mute" => a.mute = true,
+            "--wav" => a.wav = Some(PathBuf::from(value("--wav")?)),
             "--script" => a.script = true,
             "--shot-frame" => a.shot_frame = Some(value("--shot-frame")?.parse().map_err(|_| "--shot-frame needs a number")?),
             "--particles" => a.particles = value("--particles")?.parse().map_err(|_| "--particles needs a number")?,
@@ -214,6 +224,8 @@ pub struct Keys {
     pub secondary: bool,
     /// Either Shift key is held.
     pub sprint: bool,
+    /// A game's three skills, pressed since the last frame: K or V; I or C; F or the right mouse button.
+    pub skills: [bool; 3],
 }
 
 /// A game that runs in a scene. The window gives it the keys; `--bench` and `--script` let it play itself.
@@ -258,6 +270,12 @@ pub trait Play {
     fn paused(&self) -> bool {
         false
     }
+    /// The game makes sounds: without this no sound device is opened.
+    fn has_sound(&self) -> bool {
+        false
+    }
+    /// Plays this frame's sounds. Called every frame after `update`, also while paused.
+    fn sound(&mut self, _scene: &Scene, _sound: &mut Sound, _cam_angle: f32) {}
     /// How the game stands, for the window's title.
     fn status(&self) -> String {
         String::new()
@@ -423,6 +441,10 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let mut follower = scene.focus;
     let mut played = Vec::new();
     let mut ui = Ui::default();
+    let mut sound = Sound::default();
+    if args.wav.is_some() {
+        sound.record();
+    }
     let mut instances: Vec<Instance> = Vec::new();
     let (mut solid, mut effects): (Vec<SpriteInstance>, Vec<SpriteInstance>) = (Vec::new(), Vec::new());
     let (mut build, mut send, mut total, mut seen, mut drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -435,6 +457,11 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         if let Some(play) = &mut play {
             let t = Instant::now();
             play.auto(&mut scene, assets, args.turn.to_radians(), 1.0 / 60.0);
+            if args.wav.is_some() {
+                play.sound(&scene, &mut sound, args.turn.to_radians());
+                sound.tick(1.0 / 60.0);
+                sound.advance(1.0 / 60.0);
+            }
             played.push(t.elapsed().as_secs_f32() * 1e3);
             follow(&mut follower, play.focus(), 1.0 / 60.0);
             if kept {
@@ -489,6 +516,10 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         if over {
             break;
         }
+    }
+    if let Some(path) = &args.wav {
+        sound.save(path)?;
+        println!("saved {}", path.display());
     }
     let mut sorted = total.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
@@ -594,7 +625,11 @@ struct Demo {
     keep_in: bool,
     /// Primary, secondary and start again were pressed since the last frame.
     pressed: [bool; 3],
+    skills: [bool; 3],
     pads: Pads,
+    sound: Sound,
+    /// There may be sound: the game has some and somebody is there to hear it.
+    audible: bool,
     ui: Ui,
     /// What was pressed for the UI since the last frame.
     ui_in: UiInput,
@@ -684,7 +719,12 @@ impl App<'_> {
         scene.weather.rain = self.args.rain.unwrap_or(scene.weather.rain);
         scene.weather.fog = self.args.fog.unwrap_or(scene.weather.fog);
         let now = Instant::now();
+        let mut sound = Sound::default();
+        sound.mute(self.args.mute);
+        let audible = !self.args.hidden && play.as_ref().is_some_and(|play| play.has_sound());
         Ok(Demo {
+            sound,
+            audible,
             window,
             surface,
             config,
@@ -695,6 +735,7 @@ impl App<'_> {
             play,
             keep_in,
             pressed: [false; 3],
+            skills: [false; 3],
             pads: Pads::new(),
             ui: Ui::default(),
             ui_in: UiInput::default(),
@@ -747,6 +788,10 @@ impl Demo {
             self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
         }
         self.pressed = [self.pressed[0] || pad.primary, self.pressed[1] || pad.secondary, self.pressed[2] || (pad.restart && !has_menu)];
+        let mut skills = std::mem::take(&mut self.skills);
+        for (skill, pad) in skills.iter_mut().zip(pad.skills) {
+            *skill |= pad;
+        }
         let mut ui_in = std::mem::take(&mut self.ui_in);
         ui_in.up |= pad.up;
         ui_in.down |= pad.down;
@@ -777,7 +822,11 @@ impl Demo {
                 play.auto(&mut self.scene, assets, self.angle, dt);
             } else if frozen {
             } else {
-                play.update(&mut self.scene, assets, &Keys { mv: [mx, my], primary, secondary, sprint }, self.angle, dt);
+                play.update(&mut self.scene, assets, &Keys { mv: [mx, my], primary, secondary, sprint, skills }, self.angle, dt);
+            }
+            if self.audible {
+                play.sound(&self.scene, &mut self.sound, self.angle);
+                self.sound.tick(dt);
             }
             follow(&mut self.center, play.focus(), dt);
         } else if self.auto {
@@ -928,6 +977,11 @@ impl ApplicationHandler for App<'_> {
             return;
         }
         let Some(demo) = &mut self.demo else { return };
+        // a browser allows sound only once the page has been touched, so the device is opened at a press
+        let touched = matches!(&event, WindowEvent::MouseInput { state: ElementState::Released, .. } | WindowEvent::KeyboardInput { event: winit::event::KeyEvent { state: ElementState::Pressed, .. }, .. });
+        if touched && demo.audible {
+            demo.sound.open();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(false) => demo.keys.clear(),
@@ -935,6 +989,7 @@ impl ApplicationHandler for App<'_> {
                 demo.pressed[0] = true;
                 demo.ui_in.click = true;
             }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => demo.skills[2] = true,
             WindowEvent::CursorMoved { position, .. } => {
                 demo.cursor = Some([position.x as f32, position.y as f32]);
                 demo.ui_in.moved = true;
@@ -971,8 +1026,12 @@ impl ApplicationHandler for App<'_> {
                     }
                     KeyCode::KeyR => demo.pressed[2] = true,
                     KeyCode::KeyC => {
+                        demo.skills[1] = true;
                         if let Some(play) = &mut demo.play { play.toggle_view(); }
                     }
+                    KeyCode::KeyK | KeyCode::KeyV => demo.skills[0] = true,
+                    KeyCode::KeyI => demo.skills[1] = true,
+                    KeyCode::KeyF => demo.skills[2] = true,
                     KeyCode::Space | KeyCode::ShiftLeft | KeyCode::ShiftRight if demo.play.is_some() => {
                         demo.pressed[1] = true;
                         demo.ui_in.accept |= code == KeyCode::Space;
@@ -987,6 +1046,7 @@ impl ApplicationHandler for App<'_> {
                             (true, true) => (0.0, 0.0),
                         };
                     }
+                    KeyCode::KeyM => demo.sound.mute(!demo.sound.muted()),
                     KeyCode::KeyL => demo.lit = !demo.lit,
                     KeyCode::KeyO => demo.outline = !demo.outline,
                     KeyCode::Digit1 => demo.scale = 1.0,
@@ -1035,7 +1095,7 @@ impl ApplicationHandler for App<'_> {
 pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
     let args = parse_args(help)?;
     if let Some(to) = &args.pack {
-        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), &args.assets.join("sprites"), std::path::Path::new("levels")], to)?;
+        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), &args.assets.join("sprites"), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
         println!("{n} files packed into {}", to.display());
         return Ok(());
     }

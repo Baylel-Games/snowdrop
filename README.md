@@ -12,11 +12,12 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
   2 ms on a desktop GPU.
 - **A camera that turns and tilts**, from straight down to almost a side view.
 - **Built in:** wind that bends grass and trees, time of day and night lights, rain and fog, flat sprites and
-  particles, collisions, levels as JSON files, a pixel UI layer with menus, keyboard, mouse and gamepad.
+  particles, collisions, levels as JSON files, a pixel UI layer with menus, keyboard, mouse and gamepad, and sound
+  with wind and rain that follow the scene's weather.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: two example games, no sound in the engine yet (Last Bend makes its own in the page), tested on one desktop GPU and briefly in one Chromium
+It is a prototype: two example games, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
 **[Play the demos in your browser: snowdrop.baylel.games](https://snowdrop.baylel.games)**
@@ -66,8 +67,8 @@ node tools/make-sprites.js                                                      
 `tools/export.js` with no pages exports only the skill's example page (the city's objects), which is not enough for
 the field. A page may have any file name; a last argument that is not an existing file is the folder to write to. `node tools/make-sprites.js out/x --contact` also writes enlarged contact sheets to look at.
 
-Field keys: WASD or arrows run (as seen on screen), J or the left mouse button slashes, Space or Shift dashes, Q/E turn
-the camera, T/G tilt it (from straight down to 25 degrees above the ground; the field starts at 30, `--tilt DEG` at any), R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
+Field keys: WASD or arrows run (as seen on screen), J or the left mouse button slashes, Space or Shift dashes, F or the right
+mouse button guards, K or V whirls, I or C looses a gale, M turns the sound off and on, Q/E turn the camera, T/G tilt it (from straight down to 25 degrees above the ground; the field starts at 30, `--tilt DEG` at any), R starts again (so does dying, after three seconds), 1-4 pixel size, 0 zoom out, L lighting, O outline,
 Esc quit. The title bar shows the player's health and how many bandits are left.
 
 City window keys: WASD or arrows move, Q/E turn, T/G tilt, 1-4 pixel size, 0 zoom out, Space auto camera, L lighting, O outline, Esc quit.
@@ -108,8 +109,15 @@ example. Games decide when to save and how to restore; neither example game save
   `--rain X` and `--fog X` (0 to 1), or B in a window, go through clear, rain, fog and both.
 - **Fighters are sprite stacks.** `art/characters.html` draws the swordsman and the bandit as stacks, one object
   per animation; the game uses them when the assets have them and the flat sprites otherwise.
+- **Sound.** `src/sound.rs` (over [rodio](https://github.com/RustAudio/rodio)) plays short clips left and right, loops
+  a piece of music, and makes wind and rain as it goes: the wind swells with the same gusts that bend the grass
+  where the player stands. A game says `has_sound` and plays its sounds in `Play::sound`. The field makes its fight
+  sounds from noise and tones (`examples/field/sounds.rs`), so there are no sound files. For music put one file at
+  `music/field.ogg` (or `.mp3`, `.flac`, `.wav`); in the browser build it becomes part of the download. Nothing sounds
+  before the first key or click, M or `--mute` turns it off, and `--bench --wav FILE` writes a run's sound to a file.
 - **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger
-  strikes, B or a bumper dashes, Start starts again. Written without a pad to hand: untested.
+  strikes, B or a bumper dashes, Y whirls, a press of the right stick looses a gale, the left trigger
+  guards, Start starts again. Written without a pad to hand: untested.
 - **Browser (WebGPU).** `node tools/build-web.js` then `node tools/serve-web.js` and open
   http://localhost:8080. Setup once: `rustup target add wasm32-unknown-unknown` and `cargo install
   wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. Assets and levels travel in one pack
@@ -129,6 +137,11 @@ example. Games decide when to save and how to restore; neither example game save
 
 ## The field
 
+- **Skills** (`examples/field/game.rs`). A *guard* raised just before a cut lands turns it aside and leaves the bandit
+  stunned for about a second; it is free. A *whirl* cuts everyone round the player twice. A *gale* is a wave of wind
+  that runs along the ground, flattens the grass and hits everyone in its way once. Whirl and gale cost one spirit
+  each (three boxes under the health bar); cuts that land give a quarter back, a turned blow a whole one, and it
+  fills slowly by itself.
 - **Scenery** (`art/field-objects.html`, drawn with the skill): grass, pampas, maple, pine, rock, stone lantern,
   torii, shrine, fence, banner, three paints each. `examples/field/field.rs` places about 34,500 of them by rule from a seed:
   grass in drifts with clearings, pampas in clumps, trees by kind, a fenced yard.
@@ -206,11 +219,13 @@ has no wind).
 - The field was built without anyone playing it: everything about its feel (run speed, slash timing, hit-stop,
   shake, knockback, wind, how dangerous the bandits are) was set from still pictures and numbers, and has been
   played only briefly since. None of it is tuned by hand yet.
+- The skills have numbers set the same way. They are drawn with the swing's pictures, having none of their own, and
+  bandits do not know about them: nobody dodges a gale. The sounds were balanced by measuring recordings, not by ear.
 - The bandits fight back but are simple: two close with the player while the rest pace round the fight, their cuts
   come one after another, and a bandit that has been staggered takes the next hits standing and swings through
   them. A stand-in player that never dodges dies in the yard; one that dashes away from every raised sword is
   never hit, so the balance for a person at the keys is a guess. They walk straight to their place with no
-  path-finding, there is one kind of bandit, no sound. There is no options screen and no key rebinding, and the font has
+  path-finding, there is one kind of bandit. There is no options screen and no key rebinding, and the font has
   only the letters from space to ~.
 - Whatever stands in front of a fighter (a tree, the torii, the shrine, a lantern) is drawn with most of its pixels
   left out over the fighter's body, so they show through a dotted window; how that looks in motion has not been

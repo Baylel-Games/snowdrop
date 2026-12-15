@@ -1,6 +1,7 @@
 //! Gamepads. Every pad that is plugged in drives the same player: the left stick or the d-pad moves, the right
 //! stick turns and tilts the camera, the lower and left face buttons and the right trigger are the first action,
-//! the right face button and the bumpers the second, Start starts again.
+//! the right face button and the bumpers the second, Start starts again. The upper face button, a press of the right
+//! stick and the left trigger are a game's three skills.
 
 use gilrs::{Axis, Button, EventType, Gilrs};
 
@@ -16,6 +17,7 @@ pub struct PadState {
     pub primary: bool,
     pub secondary: bool,
     pub restart: bool,
+    pub skills: [bool; 3],
     /// For menus: the d-pad or the left stick was pushed up or down since the last frame.
     pub up: bool,
     pub down: bool,
@@ -49,6 +51,9 @@ impl Pads {
                     Button::South | Button::West | Button::RightTrigger2 => s.primary = true,
                     Button::East | Button::RightTrigger | Button::LeftTrigger => s.secondary = true,
                     Button::Start => s.restart = true,
+                    Button::North => s.skills[0] = true,
+                    Button::RightThumb => s.skills[1] = true,
+                    Button::LeftTrigger2 => s.skills[2] = true,
                     Button::DPadUp => s.up = true,
                     Button::DPadDown => s.down = true,
                     _ => {}

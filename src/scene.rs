@@ -691,6 +691,18 @@ impl Scene {
         }
     }
 
+    /// How hard the wind blows at a place right now, 0 to 1 before its strength: the same gusts slices.wgsl bends
+    /// the grass with.
+    pub fn gust(&self, at: [f32; 2]) -> f32 {
+        let w = &self.wind;
+        let l = (w.dir[0] * w.dir[0] + w.dir[1] * w.dir[1]).sqrt().max(1e-6);
+        let (dx, dy) = (w.dir[0] / l, w.dir[1] / l);
+        let u = (at[0] * dx + at[1] * dy - self.time * w.gust_speed) / w.gust_len.max(1.0);
+        let v = (at[1] * dx - at[0] * dy) / w.gust_len.max(1.0);
+        let turn = std::f32::consts::TAU;
+        (0.5 + 0.3 * (turn * (u + 0.12 * (3.7 * v).sin())).sin() + 0.2 * (turn * (2.3 * u + 0.6 * v) + 1.7).sin()).clamp(0.0, 1.0)
+    }
+
     /// Writes the slices of every object in view into `out`. Returns how many objects were in view.
     pub fn emit(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>) -> usize {
         out.clear();

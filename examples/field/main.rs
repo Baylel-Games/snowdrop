@@ -12,6 +12,7 @@ mod arena;
 mod field;
 mod game;
 mod hud;
+mod sounds;
 
 use game::{Auto, Game, Input, Script};
 use hud::{Hud, Screen, Standing};
@@ -20,6 +21,7 @@ use snowdrop::ui::{Ui, UiInput};
 use snowdrop::assets::Assets;
 use snowdrop::level::Level;
 use snowdrop::scene::Scene;
+use snowdrop::sound::Sound;
 
 /// The level the field plays unless told otherwise.
 const LEVEL: &str = "levels/field.json";
@@ -29,7 +31,8 @@ const HELP: &str = "\
 field [options]
 
   (no mode)         open a window with the field: WASD or arrows run, J or the left mouse button slashes, Space or
-                    Shift dashes, Q/E turn the camera, R starts again (so does dying, after three seconds)
+                    Shift dashes, F or the right mouse button guards (just before a cut lands it turns it aside), K or V
+                    whirls and I or C looses a gale (both cost spirit), Q/E turn the camera, R starts again (so does dying, after three seconds)
   --scene NAME      field (default): a windy meadow at dusk with a path through a torii to a shrine and bandits
                     waiting there. With --bench a stand-in player walks it and fights.
                     fight-test: a small arena with a swordsman to play and a bandit to fight. With --bench a
@@ -51,6 +54,7 @@ struct Fight {
     game: Game,
     pilot: Pilot,
     hud: Hud,
+    sounds: sounds::Sounds,
     /// Bandits when the fight began, and seconds since the last of them fell.
     foes_at_start: usize,
     quiet: f32,
@@ -59,7 +63,7 @@ struct Fight {
 impl Fight {
     fn new(game: Game, pilot: Pilot, screen: Screen) -> Fight {
         let foes_at_start = game.actors.iter().filter(|a| a.team != 0).count();
-        Fight { game, pilot, hud: Hud::new(screen), foes_at_start, quiet: 0.0 }
+        Fight { game, pilot, hud: Hud::new(screen), sounds: sounds::Sounds::new(), foes_at_start, quiet: 0.0 }
     }
 
     fn foes(&self) -> usize {
@@ -88,7 +92,7 @@ impl Play for Fight {
         if self.hud.screen == Screen::Title {
             return;
         }
-        let input = if self.hud.screen == Screen::Playing { Input { mv: keys.mv, slash: keys.primary, dash: keys.secondary } } else { Input { mv: [0.0, 0.0], slash: false, dash: false } };
+        let input = if self.hud.screen == Screen::Playing { Input { mv: keys.mv, slash: keys.primary, dash: keys.secondary, skills: keys.skills } } else { Input::default() };
         self.game.update(scene, &input, cam_angle, dt);
         self.quiet = if self.foes() == 0 { self.quiet + dt } else { 0.0 };
     }
@@ -100,8 +104,16 @@ impl Play for Fight {
             _ if self.foes_at_start > 0 && self.foes() == 0 => Some((true, self.quiet)),
             _ => None,
         };
-        let now = Standing { health: player.map_or(0.0, |p| (p.health / p.kind.health).clamp(0.0, 1.0)), foes: self.foes(), foes_at_start: self.foes_at_start, over_for };
+        let now = Standing { health: player.map_or(0.0, |p| (p.health / p.kind.health).clamp(0.0, 1.0)), foes: self.foes(), foes_at_start: self.foes_at_start, spirit: self.game.spirit, over_for };
         self.hud.draw(ui, input, &now)
+    }
+
+    fn has_sound(&self) -> bool {
+        true
+    }
+
+    fn sound(&mut self, scene: &Scene, sound: &mut Sound, cam_angle: f32) {
+        self.sounds.frame(&self.game, scene, sound, cam_angle, self.hud.screen != Screen::Playing);
     }
 
     fn has_menu(&self) -> bool {

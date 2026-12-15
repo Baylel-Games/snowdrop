@@ -452,6 +452,7 @@ impl Play for Ride {
                 primary: self.near(),
                 secondary: jump,
                 sprint: true,
+                ..Keys::default()
             },
             angle,
             dt,
