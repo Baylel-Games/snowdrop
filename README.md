@@ -2,10 +2,13 @@
 
 # Susuki
 
-**A pixel-art game engine for browsers.** Susuki draws worlds made of sprite stacks (pixel-art objects built from
+**An agent-friendly game engine for pixel-art games, running on WebGPU.** Susuki draws worlds made of sprite stacks (pixel-art objects built from
 flat slices, so they turn and tilt like 3D while every pixel stays hand-placed) on the GPU, in Rust with `wgpu`.
 The same code runs in a browser tab through WebGPU and as a desktop program.
 
+- **Made to be worked on by coding agents.** Art, levels and games are code and text files, with no editor to click
+  through. Every run can be checked without a window: screenshots, video, sound and pass/fail tests from the command
+  line. Agents start at [AGENTS.md](AGENTS.md).
 - **Pixel-exact.** Everything is drawn into a low-resolution picture and scaled up by whole pixels: objects, light,
   weather and UI share one pixel grid. No sub-pixel smear, no mixed pixel sizes.
 - **Fast.** One instanced quad per slice, depth from height, no sorting: the field below draws 118,000 slices in
@@ -17,7 +20,7 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: two example games, tested on one desktop GPU and briefly in one Chromium
+It is a prototype: two starter games, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
@@ -36,7 +39,8 @@ The page needs a browser with WebGPU. Assets and levels travel in one pack file 
 ## What is in the repository
 
 The engine is a library (`src/lib.rs`). It knows no game. `src/main.rs` is its own viewer: a city of 10,000
-objects. Two example games are built on it:
+objects. Two starter games are built on it, to play, read and copy
+(AGENTS.md says how to start a new one from them):
 
 - `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
   the seven bandits waiting there. This is the one the browser build runs.
@@ -258,3 +262,7 @@ has no wind).
 - Drawing the top slice first was meant to let the GPU skip hidden pixels; it made no measurable difference.
 - Shadows fall on the ground only, not on roofs. Objects that overlap in the world cut into each other.
 - The streets and the meadow are drawn by the ground shader; there is no tile map.
+
+## License
+
+MIT, see [LICENSE](LICENSE). It does not cover the music in `music/`.

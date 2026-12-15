@@ -107,5 +107,5 @@ svg(path.join(docs, "logo.svg"), 640, 220, layout(640, 220, 8, 8));
 const mark = [];
 MARK.forEach((row, y) => [...row].forEach((c, x) => INK[c] && mark.push([56 + x * 10, 56 + y * 10, 10, INK[c]])));
 png(path.join(docs, "logo.png"), 512, 512, mark);
-png(path.join(docs, "social.png"), 1280, 640, layout(1280, 640, 16, 14, "PIXEL-ART GAME ENGINE FOR BROWSERS"));
+png(path.join(docs, "social.png"), 1280, 640, layout(1280, 640, 16, 14, "AGENT-FRIENDLY PIXEL-ART GAME ENGINE"));
 console.log("docs/logo.svg, docs/logo.png, docs/social.png");

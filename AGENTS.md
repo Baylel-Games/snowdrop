@@ -1,0 +1,90 @@
+# Susuki, for coding agents
+
+Susuki is a pixel-art game engine in Rust, drawing sprite stacks with WebGPU (`wgpu`). Art, levels and games are code
+and text files: there is no editor. Every run can be checked without a window. `README.md` has the details and the
+measurements; "Not done yet" there lists the known limits.
+
+## Commands
+
+Run from the repository root. Drawing needs a GPU; `cargo test` does not.
+
+```
+cargo test --release                                                    # unit and save tests
+cargo run --release --example field -- --bench --scene fight-test       # scripted fight: PASS/FAIL lines, exit code 1 on a failure
+cargo run --release --example field -- --bench                          # a stand-in player plays the whole field; prints hits, stops and timings
+cargo run --release -- --compare                                        # draws every object and counts pixels that differ from its reference picture
+cargo run --release --example field -- --help                           # every flag
+```
+
+## See, hear and test a change
+
+**Use `--bench`: it opens no window.** Without it a game opens one on the user's screen and waits for keys.
+
+```
+# frame 342 as a PNG, every pixel 2 x 2
+cargo run --release --example field -- --bench --size 640x360 --frames 342 --shot out/shot.png --shot-scale 2
+# what would be heard, as a WAV
+cargo run --release --example field -- --bench --frames 600 --wav out/run.wav
+# a clip (needs ffmpeg; lossless and large, about 45 MB a second at this size: shrink it before sharing)
+cargo run --release --example field -- --bench --size 322x182 --frames 300 --video out/run.mkv --shot-scale 4
+```
+
+- Write pictures and recordings to `out/`, which git ignores, and open the PNG: a change that compiles can still look wrong.
+- Frames are 1/60 s. The same flags give the same run, so a frame number from one report can be used in the next.
+- `--day T`, `--rain X`, `--fog X`, `--look X,Y`, `--turn DEG` and `--ui NAME` set up what a picture should show.
+
+## Where things are
+
+| Path | What |
+| --- | --- |
+| `src/` | The engine, a library. `src/lib.rs` lists the modules. It knows no game: game rules do not go here |
+| `src/app.rs` | The `Play` trait a game implements, `Setup`, the flags, the window and `--bench` |
+| `src/shaders/` | WGSL. `slices` draws objects, `light` does light, ground and shadows |
+| `examples/field/` | Starter game: a fight in a windy field. Runs from a fresh clone |
+| `examples/west/` | Starter game: Last Bend, a ride with stops. Generate its art first: see its README |
+| `levels/field.json` | The field's level: objects, lights, wind, marks, walls |
+| `art/*.html` | Objects drawn as code. `assets/` is made from these: do not edit it by hand |
+| `web/` | The site. `web/pkg` and `web/img` are built |
+
+## Start a new game
+
+1. Copy `examples/field` to `examples/NAME`. Cargo finds it by itself: `cargo run --release --example NAME`.
+2. In its `main.rs` change the name given to `app::main` and `app::web`, and the scenes in `make`. In `settings.rs`
+   change the name given to `SaveStore::new`, or the two games share their saved options.
+3. Keep `game.rs` for a game with fighting; for one about moving and reaching places, take `examples/west/main.rs` as the model.
+4. Delete what the game does not use. `reel.rs` is only the field's trailer.
+5. Write `Play::auto` and `Play::report` early. They let the game play itself under `--bench` and say PASS or FAIL,
+   which is how you find out whether it works.
+
+A game implements `Play`: `update` (one frame with a person at the keys), `auto`, `done`, `report` and `focus` (what
+the camera follows) are required; `ui`, `sound`, `paused` and the rest have defaults.
+
+New objects: draw them in a page like `art/field-objects.html` with the
+[sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill), then run `tools/export.js`.
+**It rewrites `objects.json` with only the pages it is given**, so export into a folder of your own with
+`--out DIR` and run the game with `--assets DIR`.
+
+## Rules and traps
+
+- The world is in px, x right and y down the screen; `alt` is height above the ground. One art px is one picture px: do not scale art to
+  make it bigger, ask for another size with `Assets::sized`.
+- The field's fight steps at a fixed 120 Hz, whatever the frame rate. Time anything that matters in ticks or seconds, not frames.
+- After moving an object that is `Motion::Still`, call `Scene::regrid`, or it vanishes at the edge of the picture.
+- Only the 16 lights nearest the camera shine, and only when it is dark (`Scene::day`).
+- Music can be Ogg Vorbis, MP3, FLAC or WAV. Opus does not play, even in a file called `.ogg`.
+- Browser builds have no files: read through `susuki::files`, not `std::fs`. Assets, levels and music are packed in.
+- `tools/` is Node without packages; only Last Bend's art needs Python.
+
+## Browser build
+
+```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version in Cargo.lock
+node tools/build-web.js                             # builds the field into web/; add a new game to the list in this file
+node tools/serve-web.js                             # then open http://localhost:8080
+```
+
+## Before you finish
+
+Run `cargo test --release` and the fight test. After a change to drawing also run `--compare`, which should report 0
+pixels off, and look at a picture. Say what you could not check: how a game feels and sounds needs a person.

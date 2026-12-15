@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Susuki: a pixel-art game engine for browsers</title>
-<meta name="description" content="Susuki is a pixel-art game engine for browsers: sprite-stacked worlds drawn on the GPU with WebGPU. Two demos run right here in the page.">
+<title>Susuki: an agent-friendly engine for pixel-art games</title>
+<meta name="description" content="Susuki is an agent-friendly game engine for pixel-art games, running on WebGPU. Two demos run right here in the page.">
 <meta property="og:title" content="Susuki">
-<meta property="og:description" content="A pixel-art game engine for browsers. Play the demos in the page.">
+<meta property="og:description" content="An agent-friendly game engine for pixel-art games, running on WebGPU. Play the demos in the page.">
 <meta property="og:image" content="img/social.png">
 <link rel="icon" href="img/icon.png">
 <style>
@@ -31,8 +31,8 @@
 <body>
 <main>
   <img class="logo" src="img/logo.svg" alt="Susuki">
-  <h1>A pixel-art game engine for browsers</h1>
-  <p class="lead">Worlds built from sprite stacks, drawn on your GPU with WebGPU. The demos below download once and run entirely in this page.</p>
+  <h1>An agent-friendly game engine for pixel-art games</h1>
+  <p class="lead">Worlds built from sprite stacks, drawn on your GPU with WebGPU. Art, levels and games are all code and text files, and a coding agent can check its own work from the command line. The demos below download once and run entirely in this page.</p>
   <p id="nogpu">This browser does not have WebGPU turned on, so the demos cannot start here. They run in current Chrome and Edge, and in Safari and Firefox versions that have WebGPU.</p>
   <div class="games">
     <a class="game" href="play.html?game=field">
@@ -44,7 +44,7 @@
       <div><h2>Last Bend</h2><p>Ride the night mail east at sunset. Four stops, five lost letters, and a train that will not wait. With sound.</p><span class="play">Ride</span></div>
     </a>
   </div>
-  <p class="note">Keyboard, mouse or gamepad. Each demo is a few MB. A prototype by Baylel Games.</p>
+  <p class="note">Keyboard, mouse or gamepad. Each demo is a few MB. A prototype by Baylel Games. <a href="https://github.com/Baylel-Games/susuki" style="color:#7cce76">Source on GitHub</a>.</p>
 </main>
 <script>if (!navigator.gpu) document.getElementById("nogpu").style.display = "block";</script>
 </body>
