@@ -1,6 +1,6 @@
 # Saves
 
-Games can store game-defined snapshots with `snowdrop::save::SaveStore`.
+Games can store game-defined snapshots with `susuki::save::SaveStore`.
 The store uses Serde and JSON and adds no dependencies. It is separate from `level`,
 which stores authored scene layouts rather than a player's progress.
 
@@ -8,7 +8,7 @@ which stores authored scene layouts rather than a player's progress.
 
 ```rust,no_run
 use serde::{Deserialize, Serialize};
-use snowdrop::save::{SaveError, SaveStore};
+use susuki::save::{SaveError, SaveStore};
 
 #[derive(Serialize, Deserialize)]
 struct Progress {
@@ -40,7 +40,7 @@ fn example() -> Result<(), SaveError> {
 ```
 
 Run `cargo run --example save` for a small console example: each launch restores
-and increments a launch counter. It uses its own `SnowdropSaveExample` directory.
+and increments a launch counter. It uses its own `SusukiSaveExample` directory.
 
 The game chooses when to save: checkpoints, a timer, focus loss or an explicit
 menu action. Do not rely on a normal shutdown occurring. Calls are synchronous;

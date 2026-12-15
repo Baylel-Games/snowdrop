@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/logo.svg" alt="Snowdrop" width="520"></p>
+<p align="center"><img src="docs/logo.svg" alt="Susuki" width="520"></p>
 
-# Snowdrop
+# Susuki
 
-**A pixel-art game engine for browsers.** Snowdrop draws worlds made of sprite stacks (pixel-art objects built from
+**A pixel-art game engine for browsers.** Susuki draws worlds made of sprite stacks (pixel-art objects built from
 flat slices, so they turn and tilt like 3D while every pixel stays hand-placed) on the GPU, in Rust with `wgpu`.
 The same code runs in a browser tab through WebGPU and as a desktop program.
 
@@ -20,7 +20,7 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 It is a prototype: two example games, tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
 
-**[Play the demos in your browser: snowdrop.baylel.games](https://snowdrop.baylel.games)**
+**[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
 
 ## In a browser
 

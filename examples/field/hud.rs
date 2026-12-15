@@ -4,8 +4,8 @@
 
 use crate::game::SPIRIT;
 use crate::settings::Settings;
-use snowdrop::app::Ask;
-use snowdrop::ui::{self, heading, Colour, Did, Item, Menu, Ui, UiInput, DIM, GOLD, INK, RED, TEAL, WHITE};
+use susuki::app::Ask;
+use susuki::ui::{self, heading, Colour, Did, Item, Menu, Ui, UiInput, DIM, GOLD, INK, RED, TEAL, WHITE};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Screen {

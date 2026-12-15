@@ -5,9 +5,9 @@
 use crate::game::{screen_to_world, Game, State, What};
 use crate::hud::{Hud, Screen};
 use crate::settings::Settings;
-use snowdrop::files;
-use snowdrop::scene::Scene;
-use snowdrop::sound::{Clip, Filter, Noise, Sound, RATE};
+use susuki::files;
+use susuki::scene::Scene;
+use susuki::sound::{Clip, Filter, Noise, Sound, RATE};
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::OnceLock;

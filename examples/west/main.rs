@@ -1,11 +1,11 @@
 //! Last Bend — a sunset courier ride.
 //! Build with node tools/build-west.js. Native: cargo run --release --example west -- --assets out/west
 mod valley;
-use snowdrop::app::{self, Args, Ask, Keys, Play, Setup};
-use snowdrop::assets::Assets;
-use snowdrop::collide::World;
-use snowdrop::scene::{Frontier, Motion, Object, Pusher, Scene, Sky, Sprite};
-use snowdrop::ui::{Ui, UiInput};
+use susuki::app::{self, Args, Ask, Keys, Play, Setup};
+use susuki::assets::Assets;
+use susuki::collide::World;
+use susuki::scene::{Frontier, Motion, Object, Pusher, Scene, Sky, Sprite};
+use susuki::ui::{Ui, UiInput};
 use std::f32::consts::PI;
 
 const START: f32 = 450.;
@@ -508,7 +508,7 @@ impl Play for Ride {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use snowdrop::ui::{GOLD, WHITE};
+            use susuki::ui::{GOLD, WHITE};
             let title = [
                 "TELEGRAPH OFFICE",
                 "MAIL WAGON",

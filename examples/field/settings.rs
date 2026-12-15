@@ -2,7 +2,7 @@
 //! the browser's storage on a page.
 
 use serde::{Deserialize, Serialize};
-use snowdrop::save::SaveStore;
+use susuki::save::SaveStore;
 
 const SCHEMA: u32 = 1;
 /// Seconds after the last change until it is written: a slider on the move is not written at every step.
@@ -38,7 +38,7 @@ impl Default for Settings {
 impl Settings {
     /// The player's own, or the first ones if there are none or they cannot be read.
     pub fn load() -> Settings {
-        let Ok(store) = SaveStore::new("snowdrop-field") else { return Settings::default() };
+        let Ok(store) = SaveStore::new("susuki-field") else { return Settings::default() };
         let mut s = match store.load::<Settings>(SCHEMA) {
             Ok(Some(found)) => found.data,
             Ok(None) => Settings::default(),

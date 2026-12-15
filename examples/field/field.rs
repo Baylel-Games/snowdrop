@@ -5,11 +5,11 @@
 //! `Meadow` in the scene has the same shapes, so grass is planted where the shader paints grass and nothing grows
 //! on the path.
 
-use snowdrop::assets::Assets;
-use snowdrop::collide::{Collider, Shape};
-use snowdrop::effects::{Burst, Effects, Emitter};
-use snowdrop::level::{Level, Wall};
-use snowdrop::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Stream, Wind};
+use susuki::assets::Assets;
+use susuki::collide::{Collider, Shape};
+use susuki::effects::{Burst, Effects, Emitter};
+use susuki::level::{Level, Wall};
+use susuki::scene::{vnoise, Light, Meadow, Motion, Object, Rng, Scene, Stream, Wind};
 use std::f32::consts::PI;
 
 /// Where the field's cast starts, and the solid shapes no object's own `solid` gives.

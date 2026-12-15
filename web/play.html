@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Snowdrop</title>
+<title>Susuki</title>
 <link rel="icon" href="img/icon.png">
 <style>
   html, body { margin: 0; height: 100%; background: #101216; overflow: hidden; }
@@ -34,7 +34,7 @@
   const back = () => history.replaceState(null, "", location.pathname + "?game=" + game + (rest ? "&" + rest : ""));
   const status = document.getElementById("status"), load = document.getElementById("load");
   const canvas = document.getElementById("game");
-  document.title = "Snowdrop: the " + game;
+  document.title = "Susuki: the " + game;
   const fail = (text) => { load.style.display = "grid"; document.getElementById("bar").style.display = "none"; document.getElementById("what").textContent = text; back(); };
   if (!navigator.gpu) {
     fail("This browser does not have WebGPU, which the demo needs. Try a current Chrome or Edge.");

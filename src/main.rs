@@ -1,20 +1,20 @@
 //! The engine's own viewer: a city of sprite-stacked objects, and two scenes that test wind and flat sprites.
 //!
-//!   snowdrop                 a window with the city
-//!   snowdrop --bench         no window: draws frames off-screen and prints timings
-//!   snowdrop --compare       no window: draws each object like the skill's viewer and counts differing pixels
+//!   susuki                 a window with the city
+//!   susuki --bench         no window: draws frames off-screen and prints timings
+//!   susuki --compare       no window: draws each object like the skill's viewer and counts differing pixels
 //!
 //! The game built on the engine is an example: `cargo run --release --example field`.
 //!
 //! The `assets` folder this program loads is in the repository. The README says how to rebuild it.
 
-use snowdrop::app::{self, Args, Setup};
-use snowdrop::assets::Assets;
-use snowdrop::effects::{Burst, Emitter};
-use snowdrop::scene::Scene;
+use susuki::app::{self, Args, Setup};
+use susuki::assets::Assets;
+use susuki::effects::{Burst, Emitter};
+use susuki::scene::Scene;
 
 const HELP: &str = "\
-snowdrop [options]
+susuki [options]
 
   (no mode)         open a window with the city
   --scene NAME      city (default), sway-test: a field of swaying cars with a walker pushing through them, or
@@ -44,5 +44,5 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
 
 fn main() {
     let help = format!("{HELP}{}", app::OPTIONS);
-    app::main("snowdrop", &help, &|args| args.scene.as_deref() == Some("sprite-test"), &make);
+    app::main("susuki", &help, &|args| args.scene.as_deref() == Some("sprite-test"), &make);
 }

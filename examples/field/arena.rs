@@ -1,8 +1,8 @@
 //! The fight test's arena: a small yard to check the fight in, piece by piece.
 
-use snowdrop::assets::Assets;
-use snowdrop::effects::Effects;
-use snowdrop::scene::{vnoise, Meadow, Motion, Object, Rng, Scene};
+use susuki::assets::Assets;
+use susuki::effects::Effects;
+use susuki::scene::{vnoise, Meadow, Motion, Object, Rng, Scene};
 use std::f32::consts::PI;
 
 /// Where the fight test's cast stands.

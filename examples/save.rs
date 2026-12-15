@@ -13,14 +13,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn play() -> Result<(), Box<dyn std::error::Error>> {
     use serde::{Deserialize, Serialize};
-    use snowdrop::save::SaveStore;
+    use susuki::save::SaveStore;
 
     #[derive(Default, Serialize, Deserialize)]
     struct Progress {
         launches: u32,
     }
 
-    let store = SaveStore::new("SnowdropSaveExample")?;
+    let store = SaveStore::new("SusukiSaveExample")?;
     let mut progress = match store.load::<Progress>(1)? {
         Some(loaded) => {
             if loaded.recovered_from_backup {

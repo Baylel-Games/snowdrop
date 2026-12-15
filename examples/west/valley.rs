@@ -1,7 +1,7 @@
 use super::{BARRIERS, LETTERS};
-use snowdrop::assets::{Assets, Solid};
-use snowdrop::effects::Effects;
-use snowdrop::scene::{Light, Motion, Object, Rng, Scene, Wind};
+use susuki::assets::{Assets, Solid};
+use susuki::effects::Effects;
+use susuki::scene::{Light, Motion, Object, Rng, Scene, Wind};
 
 pub struct Valley {
     pub mail: Vec<usize>,

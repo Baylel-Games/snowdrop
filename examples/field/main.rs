@@ -19,12 +19,12 @@ use game::reel::Reel;
 use game::{Auto, Game, Input, Script, State, What};
 use hud::{Hud, Screen, Standing};
 use settings::Settings;
-use snowdrop::app::{self, Args, Ask, Keys, Play, Setup};
-use snowdrop::ui::{Ui, UiInput};
-use snowdrop::assets::Assets;
-use snowdrop::level::Level;
-use snowdrop::scene::Scene;
-use snowdrop::sound::Sound;
+use susuki::app::{self, Args, Ask, Keys, Play, Setup};
+use susuki::ui::{Ui, UiInput};
+use susuki::assets::Assets;
+use susuki::level::Level;
+use susuki::scene::Scene;
+use susuki::sound::Sound;
 
 /// The level the field plays unless told otherwise.
 const LEVEL: &str = "levels/field.json";
@@ -246,7 +246,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
                 field::to_level(&scene, &stage, assets).save(out)?;
                 println!("level written to {}", out.display());
                 (scene, stage)
-            } else if args.level.is_some() || snowdrop::files::is_file(&file) {
+            } else if args.level.is_some() || susuki::files::is_file(&file) {
                 field::from_level(&Level::load(&file)?, assets)?
             } else {
                 field::build(assets, 7)?

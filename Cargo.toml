@@ -1,8 +1,8 @@
 [package]
-name = "snowdrop"
+name = "susuki"
 version = "0.1.0"
 edition = "2021"
-description = "Snowdrop: a pixel-art game engine for browsers and desktop, built on sprite stacking and WebGPU"
+description = "Susuki: a pixel-art game engine for browsers and desktop, built on sprite stacking and WebGPU"
 license = "MIT"
 
 [dependencies]

@@ -1,32 +1,52 @@
-// Draws the Snowdrop logo: docs/logo.svg (mark and name, for the README), docs/logo.png (the mark, 512 px) and
+// Draws the Susuki logo: docs/logo.svg (mark and name, for the README), docs/logo.png (the mark, 512 px) and
 // docs/social.png (1280 x 640, for the repository's social preview).   node tools/make-logo.js
 const fs = require("fs"), path = require("path"), zlib = require("zlib");
 const root = path.join(__dirname, "..");
 
-// the mark: a snowdrop, one character a pixel
+// the mark: susuki, the plume grass, before a low sun; one character a pixel
 const MARK = [
-  "....................",
-  "..........GGGG......",
-  ".........GG..GG.....",
-  "........GG....GG....",
-  "........G......G....",
-  "........G.....ggg...",
-  ".......GG.....WWW...",
-  ".......G.....WWWWW..",
-  ".......G.....WWWWW..",
-  ".......G....WWWsWWW.",
-  ".......G....WWWsWWW.",
-  ".......G....WWsWsWW.",
-  "..d....G....WWsWsWW.",
-  "..dd...G....Ws.W.sW.",
-  "..ddd..G....W..y..W.",
-  "...ddd.G...dd.......",
-  "....dddG..ddd.......",
-  ".....ddG.ddd........",
-  "......dGdd..........",
-  ".......G............",
+  "........................................",
+  "........................................",
+  ".........................WW.............",
+  ".......................WWW..............",
+  ".....................WWW................",
+  "....................WWss....WWWWW.......",
+  "...................WsW...WWWW...........",
+  "..................Wss..WWsWs............",
+  "..................WsOWWWssOO............",
+  "................OWWOWssOOOOOOO..........",
+  "...............OOsWWWsOWWWWWWWWWWWWWW...",
+  "..............OOWsWsWWWssWssWssO........",
+  ".............OOOsWWWssWsOOOOOOOOO.......",
+  "............OOOOWWsWsOOOOOOOOOOOOO......",
+  "...........OOOOWWWWWWWWWWWWWWWWWOOO.....",
+  "...........OOOOWWsWssWssWssWssWWWWWW....",
+  "..........OOOOOWWWWWWWWWOOOOOOOOOOOWWW..",
+  "..........OOOOOGGOssWssWWWWOOOOOOOOO....",
+  "..........OOOOGGGOOOOOOWssWWWWOOOOOO....",
+  "..........OOOOGGOOOOOOOOOOWssWWWOOOO....",
+  "..........OOOOGGOOOOOOOOOOOOOWOWWWOO....",
+  "..d.......OOOOGGOOOOOOOOOWWWWWOOOWWO....",
+  "..d.......OOOOGGOOOOOGWWWssOOOOOOOOO....",
+  "..dd......OOOGGOOOOOGWssWsOOOOOOOOOO....",
+  "...d......OOOGGOOOOGWWsOOOOOOOOOOOOO....",
+  "...d......OOOGGOOOGWsWWWWWWWWWWWOOOO....",
+  "...dd......OOGGOOGWWWWsWssWssWsWWWW.....",
+  "....d......OOGGOGGWWWWWOOOOOOOOOOOO.....",
+  "....dd.d....OGGOGGGGssWWWWOOOOOOOO......",
+  ".....ddd....GGGGGGGoooWssWWWWoooo.......",
+  ".....dddd...GGGGGGoooooooWssWWWW........",
+  "......ddd...GGGGGoooooooooooWooWW.......",
+  "......ddd...GGGGGooooooooooooo..........",
+  ".......ddd..GGGG..oooooooooo............",
+  ".......dddd.GGGG.dddddddd...............",
+  "........ddd.GGGdddd.....ddd.............",
+  ".........dddGGGdd.........dd............",
+  "..........ddGGG.........................",
+  "...........dGG..........................",
+  "............GG..........................",
 ];
-const INK = { G: [78, 168, 96], g: [124, 206, 118], d: [52, 124, 88], W: [244, 246, 250], s: [186, 204, 226], y: [236, 206, 96] };
+const INK = { O: [226, 98, 62], o: [186, 66, 58], G: [112, 158, 92], d: [62, 118, 84], W: [255, 241, 214], s: [222, 190, 142] };
 const BACK = [20, 18, 34], NAME = [244, 246, 250], SOFT = [150, 170, 210];
 
 // the name is set in the engine's own 5 x 7 font
@@ -44,12 +64,12 @@ const text = (s) => {
 // a picture as a list of rectangles: x, y, size, colour
 function layout(width, height, markPx, namePx, tag) {
   const out = [];
-  const name = text("snowdrop");
+  const name = text("susuki");
   const tagPx = Math.max(2, Math.floor(namePx / 3.5));
   const nameW = Math.max((name[0].length - 1) * namePx, tag ? (tag.length * 6 - 1) * tagPx : 0), markW = 20 * markPx;
   const gap = markPx * 2;
   const x0 = Math.round((width - (markW + gap + nameW)) / 2), y0 = Math.round((height - markW) / 2);
-  MARK.forEach((row, y) => [...row].forEach((c, x) => INK[c] && out.push([x0 + x * markPx, y0 + y * markPx, markPx, INK[c]])));
+  MARK.forEach((row, y) => [...row].forEach((c, x) => INK[c] && out.push([x0 + (x * markPx) / 2, y0 + (y * markPx) / 2, markPx / 2, INK[c]])));
   const nx = x0 + markW + gap, ny = Math.round(height / 2 - (tag ? 6 : 3.5) * namePx);
   name.forEach((row, y) => row.forEach((on, x) => on && out.push([nx + x * namePx, ny + y * namePx, namePx, NAME])));
   if (tag) {
@@ -85,7 +105,7 @@ function svg(file, width, height, rects) {
 const docs = path.join(root, "docs");
 svg(path.join(docs, "logo.svg"), 640, 220, layout(640, 220, 8, 8));
 const mark = [];
-MARK.forEach((row, y) => [...row].forEach((c, x) => INK[c] && mark.push([56 + x * 20, 56 + y * 20, 20, INK[c]])));
+MARK.forEach((row, y) => [...row].forEach((c, x) => INK[c] && mark.push([56 + x * 10, 56 + y * 10, 10, INK[c]])));
 png(path.join(docs, "logo.png"), 512, 512, mark);
 png(path.join(docs, "social.png"), 1280, 640, layout(1280, 640, 16, 14, "PIXEL-ART GAME ENGINE FOR BROWSERS"));
 console.log("docs/logo.svg, docs/logo.png, docs/social.png");

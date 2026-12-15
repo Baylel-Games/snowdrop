@@ -14,11 +14,11 @@
 //!
 //! `Script` plays a fixed sequence of inputs and checks what happened, for the fight test (`--bench --scene fight-test`).
 
-use snowdrop::assets::Assets;
-use snowdrop::collide::{self, overlap, Arc, Circle, World};
-use snowdrop::effects::Burst;
+use susuki::assets::Assets;
+use susuki::collide::{self, overlap, Arc, Circle, World};
+use susuki::effects::Burst;
 use crate::arena::Arena;
-use snowdrop::scene::{facing, Motion, Object, Pusher, Scene, Sprite};
+use susuki::scene::{facing, Motion, Object, Pusher, Scene, Sprite};
 use std::f32::consts::PI;
 
 #[path = "reel.rs"]

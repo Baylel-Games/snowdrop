@@ -78,7 +78,7 @@ words("title", [["THE FIELD", 760, 20, CREAM]]);
 words("guard", [["GUARD", 880, 12, CREAM]]);
 words("whirl", [["WHIRL", 880, 12, CREAM]]);
 words("gale", [["GALE", 880, 12, CREAM]]);
-words("end", [["SNOWDROP", 600, 16, CREAM], ["A PIXEL ART ENGINE IN RUST", 770, 6, [170, 164, 190]], ["snowdrop.baylel.games", 880, 8, [255, 214, 120]]]);
+words("end", [["SUSUKI", 600, 16, CREAM], ["A PIXEL ART ENGINE IN RUST", 770, 6, [170, 164, 190]], ["susuki.baylel.games", 880, 8, [255, 214, 120]]]);
 
 // ---- the cut
 const inputs = [], graph = [], files = {};
@@ -108,8 +108,8 @@ graph.push(`${all.map((n) => `[x${n}]`).join("")}concat=n=${all.length},fps=${FP
 const ground = input("-f", "lavfi", "-i", `color=0x141222:s=1920x1080:r=${FPS}:d=${card}`);
 const logo = input("-loop", "1", "-r", `${FPS}`, "-t", `${card}`, "-i", "docs/logo.png");
 const end = input("-loop", "1", "-r", `${FPS}`, "-t", `${card}`, "-i", `${dir}/words-end.png`);
-graph.push(`[${logo}:v]scale=448:448:flags=neighbor,format=rgba[logo]`);
-graph.push(`[${ground}:v][logo]overlay=(W-w)/2:110:format=rgb[g1];[g1][${end}:v]overlay=format=rgb,format=gbrp,fps=${FPS},settb=1/${FPS}[card]`);
+graph.push(`[${logo}:v]format=rgba[logo]`);
+graph.push(`[${ground}:v][logo]overlay=(W-w)/2:70:format=rgb[g1];[g1][${end}:v]overlay=format=rgb,format=gbrp,fps=${FPS},settb=1/${FPS}[card]`);
 graph.push(`[film][card]xfade=transition=fade:duration=${MELT}:offset=${start},fade=in:d=0.5,fade=out:st=${total / FPS - 0.5}:d=0.5,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[video]`);
 const music = input("-ss", `${MUSIC[0]}`, "-t", `${played}`, "-i", "music/field.ogg");
 graph.push(`${all.map((n) => `[a${n}]`).join("")}concat=n=${all.length}:v=0:a=1,afade=out:st=${start}:d=${MELT},volume=0.95,apad[game]`);

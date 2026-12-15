@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use serde::{Deserialize, Serialize};
-use snowdrop::save::{SaveError, SaveStore};
+use susuki::save::{SaveError, SaveStore};
 use std::{
     fs,
     path::PathBuf,
@@ -13,7 +13,7 @@ struct TestDirectory(PathBuf);
 impl TestDirectory {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "snowdrop-save-test-{}-{}-{}",
+            "susuki-save-test-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
