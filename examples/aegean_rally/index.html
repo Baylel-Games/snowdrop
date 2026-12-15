@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Aegean Rally</title>
-<link rel="author" href="./engine-credits.txt" title="Engine recording credits">
+<link rel="author" href="./engine-credits.txt" title="Engine, music and co-driver credits">
 <link rel="icon" href="data:,">
 <style>
 html,body { margin:0; overflow:hidden; background:#000; color:#bde4e1; height:100%; }
@@ -267,7 +267,7 @@ game.addEventListener("pointerdown",()=>{game.focus();enable()})
 function fail(e){status.textContent="Aegean Rally · "+(e?.message||e||"Could not start WebGPU.")}
 addEventListener("unhandledrejection",e=>fail(e.reason))
 async function boot(){
- const [,pack]=await Promise.all([init({module_or_path:"./viraj_bg.wasm?v=fa94fb2638dc"}),download(garage,undefined,meter("garage",garage.length))])
+ const [,pack]=await Promise.all([init({module_or_path:"./viraj_bg.wasm?v=d240764ae6d8"}),download(garage,undefined,meter("garage",garage.length))])
  status.textContent="AEGEAN RALLY · Preparing garage…"
  run(pack)
 }

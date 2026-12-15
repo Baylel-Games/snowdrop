@@ -1,0 +1,8 @@
+# Keep the release byte-identical to files.json on every checkout.
+viraj.js text eol=lf
+engine-credits.txt text eol=lf
+*.wasm binary
+*.pack binary
+*.vra binary
+*.pcm binary
+*.mp3 binary

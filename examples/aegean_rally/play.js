@@ -5,49 +5,21 @@ const http = require("node:http");
 const { createHash } = require("node:crypto");
 const files = require("./files.json");
 
-const release = "https://aegean-rally.linendelta9.chatgpt.site/";
-const out = path.resolve(__dirname, "../../out");
-const cache = path.join(out, "aegean-rally-web");
-const build = path.join(out, "viraj-web");
 const types = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".wasm": "application/wasm", ".mp3": "audio/mpeg", ".txt": "text/plain; charset=utf-8",
 };
-const matches = (name, data) => createHash("sha256").update(data).digest("hex") === files[name];
 
-async function asset(name, install = false) {
-  const dest = path.join(cache, name);
-  let data;
-  for (const local of [dest, path.join(build, name)]) {
-    try {
-      const bytes = await fs.readFile(local);
-      if (!matches(name, bytes)) continue;
-      if (!install || local === dest) return bytes;
-      data = bytes;
-      break;
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-    }
-  }
-  if (!data) {
-    const response = await fetch(new URL(name, release), {signal: AbortSignal.timeout(90000)});
-    if (!response.ok) throw Error(name + " HTTP " + response.status);
-    data = Buffer.from(await response.arrayBuffer());
-    if (!matches(name, data)) throw Error("Release checksum mismatch for " + name);
-  }
-  await fs.mkdir(path.dirname(dest), {recursive: true});
-  await fs.writeFile(dest, data);
+async function asset(name) {
+  const data = await fs.readFile(path.join(__dirname, name));
+  const digest = createHash("sha256").update(data).digest("hex");
+  if (digest !== files[name]) throw Error("Checksum mismatch for " + name);
   return data;
 }
 
-async function install() {
-  const queue = Object.keys(files);
-  async function worker() {
-    while (queue.length) await asset(queue.shift(), true);
-  }
-  await Promise.all([worker(), worker(), worker()]);
-  await fs.copyFile(path.join(__dirname, "index.html"), path.join(cache, "index.html"));
-  console.log("Offline WebGPU demo ready in " + cache);
+async function check() {
+  for (const name of Object.keys(files)) await asset(name);
+  console.log("Verified " + Object.keys(files).length + " local game files.");
 }
 
 function serve(port) {
@@ -67,7 +39,7 @@ function serve(port) {
       res.end(data);
     } catch (error) {
       console.error(error.message);
-      res.writeHead(502).end("Game file unavailable. Check your connection and retry.");
+      res.writeHead(502).end("Game file missing or damaged. Run play.js --check to identify it.");
     }
   });
   server.listen(port, "127.0.0.1", () => {
@@ -75,8 +47,9 @@ function serve(port) {
   });
 }
 
-if (process.argv[2] === "--download") {
-  install().catch(error => { console.error(error.message); process.exitCode = 1; });
+const arg = process.argv[2];
+if (arg === "--check" || arg === "--download") {
+  check().catch(error => { console.error(error.message); process.exitCode = 1; });
 } else {
-  serve(Number(process.argv[2] || 8784));
+  serve(Number(arg || 8784));
 }
