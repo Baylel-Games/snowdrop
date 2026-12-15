@@ -322,7 +322,7 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
     if (fx) { acc = halo_fx(p); } else { acc = halo(p); }
   }
   let m = max(acc.r, max(acc.g, acc.b));
-  let ground = ground_at(pos.xy);
+  let ground = floor_colour(pos.xy);
 
   var out = ground;
   if (object) {
@@ -400,6 +400,7 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   // hit flash: an object or sprite pixel goes toward white, whatever the lighting and the dusk made of it
   let flash = me.g >> 8u;
   if (object && flash != 0u) { out = mix(out, vec3<f32>(255.0), f32(flash) / 255.0); }
+  out = shade(pos.xy, out, me);
   // effects go over everything: fx.a of the scene is hidden, fx.rgb is added
   if (fx) {
     let f = textureLoad(fx_tex, p, 0);

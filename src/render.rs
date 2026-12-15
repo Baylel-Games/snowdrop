@@ -171,6 +171,7 @@ pub struct Renderer {
     /// Solid sprites then effects, each with room for `.1` instances.
     sprite_buffers: [(wgpu::Buffer, usize); 2],
     sprites_bind: wgpu::BindGroup,
+    sprite_atlas: wgpu::Texture,
     sprites: wgpu::RenderPipeline,
     effects: wgpu::RenderPipeline,
     lamps: wgpu::RenderPipeline,
@@ -261,7 +262,15 @@ fn stamps(timing: &Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>, slot: u
 
 impl Renderer {
     pub fn new(
+        adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
+    ) -> Result<Self, String> {
+        Self::with_lighting(adapter, device, queue, assets, window_format, size, include_str!("shaders/default.wgsl"))
+    }
+
+    /// Supply custom ground and colour functions for the light pass, as in shaders/default.wgsl.
+    pub fn with_lighting(
         _adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
+        lighting: &str,
     ) -> Result<Self, String> {
         let max_size = device.limits().max_texture_dimension_2d;
         if assets.atlas_h > max_size {
@@ -294,7 +303,8 @@ impl Renderer {
         let slices_module = device.create_shader_module(wgpu::include_wgsl!("shaders/slices.wgsl"));
         let light_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Lighting and landscapes"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/light.wgsl"), "\n", include_str!("shaders/frontier.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}", include_str!("shaders/light.wgsl"),
+                include_str!("shaders/frontier.wgsl"), lighting).into()),
         });
         let blit_module = device.create_shader_module(wgpu::include_wgsl!("shaders/blit.wgsl"));
 
@@ -418,7 +428,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },
@@ -518,6 +528,7 @@ impl Renderer {
             slices,
             sprite_buffers,
             sprites_bind,
+            sprite_atlas,
             sprites,
             effects,
             lamps,
@@ -554,6 +565,34 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.ui.2, 0, bytemuck::cast_slice(quads));
         self.ui.4 = quads.len();
+    }
+
+    /// Stream one RGBA frame from a CPU sheet into an existing flat sprite cell.
+    /// No new GPU allocations or pipeline changes. The destination belongs to the caller.
+    pub fn write_sprite_cell(&self, cell: [u16; 4], rgba: &[u8], stride: u32) {
+        let [x, y, width, height] = cell.map(u32::from);
+        assert!(width > 0 && height > 0 && stride >= width * 4);
+        assert!(x + width <= self.sprite_atlas.width() && y + height <= self.sprite_atlas.height());
+        let bytes = (height as usize - 1) * stride as usize + width as usize * 4;
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.sprite_atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba[..bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     fn sprite_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
