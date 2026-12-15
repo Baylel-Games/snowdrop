@@ -112,8 +112,9 @@ example. Games decide when to save and how to restore; neither example game save
 - **Sound.** `src/sound.rs` (over [rodio](https://github.com/RustAudio/rodio)) plays short clips left and right, loops
   a piece of music, and makes wind and rain as it goes: the wind swells with the same gusts that bend the grass
   where the player stands. A game says `has_sound` and plays its sounds in `Play::sound`. The field makes its fight
-  sounds from noise and tones (`examples/field/sounds.rs`), so there are no sound files. For music put one file at
-  `music/field.ogg` (or `.mp3`, `.flac`, `.wav`); in the browser build it becomes part of the download. Nothing sounds
+  sounds from noise and tones (`examples/field/sounds.rs`), so the only sound file is its music,
+  `music/field.ogg` (Vorbis; `.mp3`, `.flac` or `.wav` work too, Opus does not). In the browser build it is part of the
+  download. Nothing sounds
   before the first key or click, M or `--mute` turns it off, and `--bench --wav FILE` writes a run's sound to a file.
 - **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger
   strikes, B or a bumper dashes, Y whirls, a press of the right stick looses a gale, the left trigger

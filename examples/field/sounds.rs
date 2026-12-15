@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// How loud the weather and the music are, while playing and in a menu.
-const WEATHER: f32 = 0.9;
-const MUSIC: f32 = 0.45;
+const WEATHER: f32 = 0.75;
+const MUSIC: f32 = 0.5;
 const IN_MENU: f32 = 0.55;
 /// Px from the middle of the picture at which a sound is all on one side, and at which it can no longer be heard.
 const SIDE: f32 = 220.0;
