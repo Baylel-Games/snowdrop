@@ -281,6 +281,7 @@ fn halo_fx(p: vec2<i32>) -> vec3<f32> {
 }
 
 fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
+  if (g.ground.x > 3.5) { return frontier_light(pos.xy, fx); }
   let p = vec2<i32>(pos.xy);
   let me = info_at(p);
   let object = (me.g & OBJECT) != 0u;

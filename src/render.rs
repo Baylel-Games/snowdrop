@@ -292,7 +292,10 @@ impl Renderer {
         );
 
         let slices_module = device.create_shader_module(wgpu::include_wgsl!("shaders/slices.wgsl"));
-        let light_module = device.create_shader_module(wgpu::include_wgsl!("shaders/light.wgsl"));
+        let light_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Lighting and landscapes"),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/light.wgsl"), "\n", include_str!("shaders/frontier.wgsl")).into()),
+        });
         let blit_module = device.create_shader_module(wgpu::include_wgsl!("shaders/blit.wgsl"));
 
         let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint16x4, 5 => Sint16x4];
