@@ -12,7 +12,7 @@ for (const game of ["field"]) {
   run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", "web/pkg", `target/wasm32-unknown-unknown/release/examples/${game}.wasm`]);
 }
 fs.mkdirSync(path.join(root, "web/img"), { recursive: true });
-for (const [from, to] of [["docs/logo.svg", "logo.svg"], ["docs/logo.png", "icon.png"], ["docs/social.png", "social.png"], ["docs/field-3.png", "field.png"]]) {
+for (const [from, to] of [["docs/logo.svg", "logo.svg"], ["docs/logo.png", "icon.png"], ["docs/social.png", "social.png"], ["docs/field-3.png", "field.png"], ["docs/last-bend.png", "last-bend.png"]]) {
   fs.copyFileSync(path.join(root, from), path.join(root, "web/img", to));
 }
 console.log("built web/: index.html, play.html, pkg/, img/");

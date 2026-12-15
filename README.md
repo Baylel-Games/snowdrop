@@ -16,8 +16,10 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: one example scene, no sound yet, tested on one desktop GPU and briefly in one Chromium
+It is a prototype: two example games, no sound in the engine yet (Last Bend makes its own in the page), tested on one desktop GPU and briefly in one Chromium
 browser. See "Not done yet" below.
+
+**[Play the demos in your browser: snowdrop.baylel.games](https://snowdrop.baylel.games)**
 
 ## In a browser
 
@@ -33,10 +35,11 @@ The page needs a browser with WebGPU. Assets and levels travel in one pack file 
 ## What is in the repository
 
 The engine is a library (`src/lib.rs`). It knows no game. `src/main.rs` is its own viewer: a city of 10,000
-objects. One example game is built on it:
+objects. Two example games are built on it:
 
 - `examples/field`: a windy meadow at dusk where a swordsman walks a path through a torii to a shrine and fights
   the seven bandits waiting there. This is the one the browser build runs.
+- `examples/west`: Last Bend, a night mail ride at sunset. Its [README](examples/west/README.md) says how to build it.
 
 ![wading through thick grass](docs/field-1.png)
 ![a hit in the shrine yard](docs/field-3.png)
