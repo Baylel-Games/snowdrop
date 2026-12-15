@@ -48,6 +48,8 @@ pub const OPTIONS: &str = "\
   --count N         objects in the scene, where the scene takes a number
   --sprites DIR     folder holding sprites.json (default: <assets>/sprites if it exists)
   --wav FILE        --bench, in a game with sound: write what would be heard to this file
+  --video FILE      --bench: film the run at 60 frames a second, every px --shot-scale px large, without loss (needs
+                    ffmpeg). The camera then moves smoothly, for which 1 px on each side of the picture is cut off
   --mute            start with the sound off. In a window M turns it on and off
   --tilt DEG        how steeply the camera looks down, in degrees above the ground (default 48.6, or what the scene asks for; 90 is straight
                     down, 25 the lowest). In a window T and G change it
@@ -107,6 +109,7 @@ pub struct Args {
     pub rain: Option<f32>,
     pub fog: Option<f32>,
     pub wav: Option<PathBuf>,
+    pub video: Option<PathBuf>,
     pub mute: bool,
     pub frames: Option<usize>,
     pub size: (u32, u32),
@@ -151,6 +154,7 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
         rain: None,
         fog: None,
         wav: None,
+        video: None,
         mute: false,
         frames: None,
         size: (960, 540),
@@ -176,6 +180,7 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
             "--no-light" => a.lit = false,
             "--no-shake" => a.shake = false,
             "--mute" => a.mute = true,
+            "--video" => a.video = Some(PathBuf::from(value("--video")?)),
             "--wav" => a.wav = Some(PathBuf::from(value("--wav")?)),
             "--script" => a.script = true,
             "--shot-frame" => a.shot_frame = Some(value("--shot-frame")?.parse().map_err(|_| "--shot-frame needs a number")?),
@@ -273,6 +278,15 @@ pub trait Play {
     /// does what Space does instead of starting again.
     fn fixed_camera(&self) -> bool {
         false
+    }
+    /// `--bench` only: where the camera looks and how it is turned, for a game that films itself. The camera follows
+    /// `focus` otherwise.
+    fn camera(&self) -> Option<([f32; 2], f32)> {
+        None
+    }
+    /// `--bench` only: how fast time goes, 1 as usual, less for slow motion.
+    fn pace(&self) -> f32 {
+        1.0
     }
     /// Everything stands still: the scene is not stepped and `update` is not called.
     fn paused(&self) -> bool {
@@ -453,6 +467,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     if args.wav.is_some() {
         sound.record();
     }
+    let mut film = args.video.as_ref().map(|path| Film::new(path, (w, h), args.shot_scale.max(1))).transpose()?;
     let mut instances: Vec<Instance> = Vec::new();
     let (mut solid, mut effects): (Vec<SpriteInstance>, Vec<SpriteInstance>) = (Vec::new(), Vec::new());
     let (mut build, mut send, mut total, mut seen, mut drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -461,10 +476,11 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let mut pass_frames = 0;
 
     for n in 0..frames {
-        scene.update(1.0 / 60.0);
+        let dt = play.as_ref().map_or(1.0, |play| play.pace()) / 60.0;
+        scene.update(dt);
         if let Some(play) = &mut play {
             let t = Instant::now();
-            play.auto(&mut scene, assets, args.turn.to_radians(), 1.0 / 60.0);
+            play.auto(&mut scene, assets, args.turn.to_radians(), dt);
             if args.wav.is_some() {
                 play.sound(&scene, &mut sound, args.turn.to_radians());
                 sound.tick(1.0 / 60.0);
@@ -476,7 +492,15 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
                 follower = keep_in(follower, [w as f32, h as f32], args.turn.to_radians(), squash, scene.world);
             }
         }
-        let (center, angle) = if args.fit {
+        let directed = play.as_ref().and_then(|play| play.camera());
+        // how far the camera really is from the whole px the picture is drawn at
+        let mut beside = [0.0, 0.0];
+        let (center, angle) = if let Some((at, angle)) = directed {
+            let drawn = whole(at);
+            let (d, (s, c)) = ([at[0] - drawn[0], at[1] - drawn[1]], angle.sin_cos());
+            beside = [d[0] * c - d[1] * s, (d[0] * s + d[1] * c) * squash];
+            (drawn, angle)
+        } else if args.fit {
             ([scene.world[0] * 0.5, scene.world[1] * 0.5 - 100.0], 0.0)
         } else if play.is_some() {
             (whole([follower[0] + args.look[0], follower[1] + args.look[1]]), args.turn.to_radians())
@@ -505,6 +529,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
             save_shot(path, &renderer.read_picture(), w, h, args.shot_scale)?;
             println!("saved {} (frame {})", path.display(), n + 1);
         }
+        if let Some(film) = &mut film {
+            film.add(&renderer.read_picture(), beside)?;
+        }
         let over = args.frames.is_none() && play.as_ref().is_some_and(|play| play.done());
         if n < warm && !over {
             continue;
@@ -525,6 +552,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         if over {
             break;
         }
+    }
+    if let Some(film) = film {
+        println!("saved {}", film.end()?);
     }
     if let Some(path) = &args.wav {
         sound.save(path)?;
@@ -566,6 +596,63 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A video on its way to ffmpeg.
+struct Film {
+    ffmpeg: std::process::Child,
+    path: String,
+    size: (usize, usize),
+    scale: usize,
+    frame: Vec<u8>,
+}
+
+impl Film {
+    fn new(path: &std::path::Path, (w, h): (u32, u32), scale: u32) -> Result<Film, String> {
+        if w < 3 || h < 3 {
+            return Err("--video needs a larger picture".to_string());
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let size = format!("{}x{}", (w - 2) * scale, (h - 2) * scale);
+        let ffmpeg = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", "60", "-i", "-"])
+            .args(["-c:v", "libx264rgb", "-crf", "0", "-preset", "ultrafast"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("--video needs ffmpeg: {e}"))?;
+        Ok(Film { ffmpeg, path: path.display().to_string(), size: (w as usize, h as usize), scale: scale as usize, frame: Vec::new() })
+    }
+
+    /// `beside` is how far, in px, the camera is right of and below where the picture was drawn from.
+    fn add(&mut self, picture: &[u8], beside: [f32; 2]) -> Result<(), String> {
+        use std::io::Write;
+        let ((w, h), s) = (self.size, self.scale);
+        let [x0, y0] = beside.map(|b| (((1.0 + b) * s as f32).round().max(0.0) as usize).min(2 * s));
+        self.frame.clear();
+        for y in 0..(h - 2) * s {
+            let row = (y + y0) / s * w;
+            if y > 0 && (y + y0) % s != 0 {
+                // the same row of px again
+                let n = (w - 2) * s * 4;
+                self.frame.extend_from_within(self.frame.len() - n..);
+                continue;
+            }
+            for x in 0..(w - 2) * s {
+                let i = (row + (x + x0) / s) * 4;
+                self.frame.extend_from_slice(&picture[i..i + 4]);
+            }
+        }
+        self.ffmpeg.stdin.as_mut().ok_or("ffmpeg takes no pictures")?.write_all(&self.frame).map_err(|e| format!("ffmpeg stopped: {e}"))
+    }
+
+    fn end(mut self) -> Result<String, String> {
+        drop(self.ffmpeg.stdin.take());
+        let how = self.ffmpeg.wait().map_err(|e| e.to_string())?;
+        if how.success() { Ok(self.path) } else { Err(format!("ffmpeg failed: {how}")) }
+    }
 }
 
 /// Saves a picture with every pixel made `scale` x `scale` pixels, so small things can be looked at.

@@ -116,6 +116,8 @@ example. Games decide when to save and how to restore; the field keeps only its 
   `music/field.ogg` (Vorbis; `.mp3`, `.flac` or `.wav` work too, Opus does not). In the browser build it is part of the
   download. Nothing sounds
   before the first key or click, M or `--mute` turns it off, and `--bench --wav FILE` writes a run's sound to a file.
+- **Video.** `--bench --video FILE` films a run at 60 frames a second without loss (needs ffmpeg), and a game can direct its
+  own camera through `Play::camera`. `node tools/make-reel.js` films the field's trailer and cuts it to the music.
 - **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera (not in the field), A/X or the right trigger
   strikes, B or a bumper dashes, Y whirls, a press of the right stick looses a gale, the left trigger
   guards, Start starts again. Written without a pad to hand: untested.

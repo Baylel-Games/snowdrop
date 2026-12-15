@@ -21,6 +21,9 @@ use crate::arena::Arena;
 use snowdrop::scene::{facing, Motion, Object, Pusher, Scene, Sprite};
 use std::f32::consts::PI;
 
+#[path = "reel.rs"]
+pub mod reel;
+
 /// Seconds in one step of the game.
 pub const TICK: f32 = 1.0 / 120.0;
 const DASH_SPEED: f32 = 380.0;

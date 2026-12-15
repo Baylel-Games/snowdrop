@@ -15,6 +15,7 @@ mod hud;
 mod settings;
 mod sounds;
 
+use game::reel::Reel;
 use game::{Auto, Game, Input, Script, State, What};
 use hud::{Hud, Screen, Standing};
 use settings::Settings;
@@ -40,6 +41,7 @@ field [options]
                     fight-test: a small arena with a swordsman to play and a bandit to fight. With --bench a
                     script plays it (run at a wall, dash, slash out of and in range, kill, be hit) and prints
                     PASS or FAIL lines; the exit code is 1 if any check fails
+                    reel-NAME: a shot of the trailer, see tools/make-reel.js
   --level FILE      field: play this level file (default levels/field.json; if that is missing the field is planted by rule)
   --save-level FILE field: plant the field by rule and write it as a level file
 ";
@@ -49,6 +51,7 @@ field [options]
 enum Pilot {
     Test(Script),
     Auto(Auto),
+    Reel(Reel),
 }
 
 /// The game as the engine's window and benchmark run it.
@@ -112,6 +115,10 @@ impl Play for Fight {
     }
 
     fn ui(&mut self, ui: &mut Ui, input: &UiInput) -> Ask {
+        // the trailer is filmed without the UI
+        if matches!(self.pilot, Pilot::Reel(_)) {
+            return Ask::Nothing;
+        }
         let player = self.game.actors.get(self.game.player);
         let over_for = match player {
             Some(p) if !p.alive() => Some((false, p.state_time)),
@@ -177,6 +184,7 @@ impl Play for Fight {
         match &mut self.pilot {
             Pilot::Test(script) => script.frame(&mut self.game, scene, assets, cam_angle, dt),
             Pilot::Auto(auto) => auto.frame(&mut self.game, scene, cam_angle, dt),
+            Pilot::Reel(reel) => reel.frame(&mut self.game, scene, dt),
         }
     }
 
@@ -184,6 +192,7 @@ impl Play for Fight {
         match &self.pilot {
             Pilot::Test(script) => script.done(),
             Pilot::Auto(auto) => auto.done(),
+            Pilot::Reel(reel) => reel.done(),
         }
     }
 
@@ -194,7 +203,19 @@ impl Play for Fight {
                 auto.report(cut);
                 true
             }
+            Pilot::Reel(reel) => {
+                reel.report();
+                true
+            }
         }
+    }
+
+    fn camera(&self) -> Option<([f32; 2], f32)> {
+        if let Pilot::Reel(reel) = &self.pilot { Some(reel.camera()) } else { None }
+    }
+
+    fn pace(&self) -> f32 {
+        if let Pilot::Reel(reel) = &self.pilot { reel.pace() } else { 1.0 }
     }
 
     fn focus(&self) -> [f32; 2] {
@@ -232,6 +253,16 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
             };
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
             let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args), settings(args)));
+            Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
+        }
+        shot if shot.starts_with("reel-") => {
+            let (mut scene, stage) = field::from_level(&Level::load(std::path::Path::new(LEVEL))?, assets)?;
+            let (mut game, _) = Game::field(assets, &mut scene, stage)?;
+            let reel = Reel::new(&shot["reel-".len()..], &mut game, &mut scene)?;
+            // the music is laid under the whole cut, not under each shot
+            let mut quiet = Settings::default();
+            quiet.music = 0.0;
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Reel(reel), Screen::Playing, quiet));
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         "fight-test" => {
