@@ -84,6 +84,13 @@ cargo run --release --example field -- --bench --scene fight-test   # a scripted
 numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
 stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
 
+## Native Save Storage
+
+Native games can save game-defined Serde snapshots to a versioned JSON progress slot,
+with safe file replacement and backup recovery. See [the save guide](docs/native-saves.md)
+and run `cargo run --example save` for a console example. Games own save triggers and
+restoration; this does not add browser persistence.
+
 ## Levels, weather, gamepad, browser
 
 - **Levels are files.** `src/level.rs` saves and loads a scene as JSON: every still object (id, place, turn,
