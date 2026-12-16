@@ -3,8 +3,9 @@
 //! something that implements `Play`.
 
 use crate::assets::{self, Assets};
+use crate::cinematic::{End, Frame, Lens, Policy, Sequence};
 use crate::files;
-use crate::pad::Pads;
+use crate::pad::{Pads, PadState};
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::sound::Sound;
 use crate::scene::{Camera, Options, Pattern, Scene};
@@ -286,6 +287,15 @@ pub enum Ask {
 
 /// A game that runs in a scene. The window gives it the keys; `--bench` and `--script` let it play itself.
 pub trait Play {
+    /// Return the same active clock until finish_sequence is called.
+    fn sequence(&mut self) -> Option<&mut Sequence> { None }
+    /// Called after gameplay, before emission. The lens starts at the gameplay camera.
+    fn direct(&self, _scene: &Scene, _assets: &Assets, _frame: &mut Frame) {}
+    /// Crossed events in time order. Queue audio here for Play::sound.
+    fn cue(&mut self, _name: &str, _scene: &mut Scene) {}
+    /// Release the sequence and apply any persistent game changes here.
+    fn finish_sequence(&mut self, _end: End, _scene: &mut Scene, _assets: &Assets) {}
+
     /// Optional switch between a game's camera presets.
     fn toggle_view(&mut self) {}
     /// One frame with a person at the keys.
@@ -343,6 +353,63 @@ pub trait Play {
     /// What the game holds, for the `--bench` report.
     fn stats(&self) -> String {
         String::new()
+    }
+}
+
+fn policy(play: &mut Option<Box<dyn Play>>) -> Option<Policy> {
+    play.as_mut()?.sequence().filter(|s| s.active()).map(|s| s.policy)
+}
+
+// The window and scripted runner share marker, skip and completion semantics.
+fn advance(play: &mut dyn Play, scene: &mut Scene, assets: &Assets, dt: f32, skip: bool) -> Option<End> {
+    let seq = play.sequence().filter(|s| s.active())?;
+    if skip { seq.skip(); }
+    let mut events = Vec::new();
+    let end = seq.advance(dt as f64, |name| events.push(name));
+    for name in events { play.cue(name, scene); }
+    if let Some(reason) = end { play.finish_sequence(reason, scene, assets); }
+    end
+}
+
+// The window and the bench use the same camera for stacks, flat sprites and UI.
+struct Picture {
+    shot: Option<Frame>,
+    cam: Camera,
+    opts: Options,
+}
+
+impl Picture {
+    fn new(play: &mut Option<Box<dyn Play>>, scene: &Scene, assets: &Assets, base: Lens, view: [f32; 2], top_first: bool) -> Self {
+        let shot = play.as_mut().and_then(|game| {
+            let time = game.sequence().filter(|s| s.active())?.time();
+            let mut frame = Frame::new(time, base);
+            game.direct(scene, assets, &mut frame);
+            Some(frame)
+        });
+        let Lens { center, angle, tilt, shake } = shot.as_ref().map_or(base, |f| f.camera);
+        let (squash, spacing) = tilted(tilt);
+        let cam = Camera { center, angle, view, squash, shake };
+        Self { shot, cam, opts: Options { spacing, top_first } }
+    }
+
+    fn emit(
+        &self, scene: &Scene, assets: &Assets, stacks: &mut Vec<Instance>,
+        solid: &mut Vec<SpriteInstance>, effects: &mut Vec<SpriteInstance>,
+    ) -> (usize, (usize, usize)) {
+        let seen = scene.emit_directed(assets, &self.cam, &self.opts, self.shot.as_ref(), stacks);
+        let flat = if self.shot.as_ref().is_some_and(|f| f.hide_world) {
+            solid.clear();
+            effects.clear();
+            (0, 0)
+        } else {
+            scene.emit_sprites(assets, &self.cam, solid, effects)
+        };
+        (seen, flat)
+    }
+
+    fn begin_ui(&self, ui: &mut Ui) {
+        ui.clear(self.cam.view);
+        ui.view = View { center: self.cam.center, angle: self.cam.angle, squash: self.cam.squash, rise: self.opts.spacing };
     }
 }
 
@@ -485,8 +552,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     let (w, h) = renderer.size();
-    let (squash, spacing) = tilted(args.tilt.unwrap_or(tilt));
-    let opts = Options { spacing, top_first: args.top_first };
+    let (squash, _) = tilted(args.tilt.unwrap_or(tilt));
+
     // a game runs until its script is through, unless told how long
     let frames = args.frames.unwrap_or(if play.is_some() { 3000 } else { 300 });
     let warm = 20.min(frames / 2);
@@ -506,11 +573,18 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let mut pass_frames = 0;
 
     for n in 0..frames {
-        let dt = play.as_ref().map_or(1.0, |play| play.pace()) / 60.0;
-        scene.update(dt);
+        let pace = play.as_ref().map_or(1.0, |play| play.pace());
+        let dt = pace / 60.0;
+        let control = policy(&mut play);
+        if control.is_none_or(|p| p.ambient) { scene.update(dt); }
         if let Some(play) = &mut play {
             let t = Instant::now();
-            play.auto(&mut scene, assets, args.turn.to_radians(), dt);
+            if control.is_none_or(|p| p.gameplay) { play.auto(&mut scene, assets, args.turn.to_radians(), dt); }
+            // Record the interval about to be stepped, including its first and last samples.
+            if args.wav.is_some() { sound.sync_score(play.sequence(), pace); }
+            if control.is_some() && advance(play.as_mut(), &mut scene, assets, dt, false).is_some_and(|end| end != End::Cancelled) {
+                follower = play.focus();
+            }
             if args.wav.is_some() {
                 play.sound(&scene, &mut sound, args.turn.to_radians());
                 sound.tick(1.0 / 60.0);
@@ -540,18 +614,19 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         } else {
             tour(&scene, scene.time * 4.0)
         };
-        let cam = Camera { center, angle, view: [w as f32, h as f32], squash, shake: if args.shake { scene.shake.offset } else { [0.0, 0.0] } };
+        let base = Lens { center, angle, tilt: args.tilt.unwrap_or(tilt), shake: if args.shake { scene.shake.offset } else { [0.; 2] } };
+        let picture = Picture::new(&mut play, &scene, assets, base, [w as f32, h as f32], args.top_first);
         let t0 = Instant::now();
-        let in_view = scene.emit(assets, &cam, &opts, &mut instances);
-        let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
+        let (in_view, flat_seen) = picture.emit(&scene, assets, &mut instances, &mut solid, &mut effects);
         let t1 = Instant::now();
-        if let Some(play) = &mut play {
-            ui.clear(cam.view);
-            ui.view = View { center, angle, squash, rise: spacing };
+        if policy(&mut play).is_some_and(|p| !p.hud) {
+            renderer.set_ui(&[]);
+        } else if let Some(play) = &mut play {
+            picture.begin_ui(&mut ui);
             play.ui(&mut ui, &UiInput { dt: 1.0 / 60.0, ..UiInput::default() });
             renderer.set_ui(&ui.quads);
         }
-        renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
+        renderer.draw(&globals(assets, &scene, &picture.cam, args.lit, true), &instances, &solid, &effects, None);
         let t_sent = Instant::now();
         renderer.wait();
         let t2 = Instant::now();
@@ -562,7 +637,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         if let Some(film) = &mut film {
             film.add(&renderer.read_picture(), beside)?;
         }
-        let over = args.frames.is_none() && play.as_ref().is_some_and(|play| play.done());
+        let over = args.frames.is_none() && picture.shot.is_none() && play.as_ref().is_some_and(|play| play.done());
         if n < warm && !over {
             continue;
         }
@@ -738,6 +813,46 @@ fn compare(args: &Args, assets: &Assets) -> Result<(), String> {
     Ok(())
 }
 
+// Discard held controls during a shot. Each key or stick direction becomes
+// available again independently, so a fresh action never waits for another.
+#[derive(Default)]
+struct Held {
+    keys: HashSet<KeyCode>,
+    mouse_down: bool,
+    blocked: [f32; 4],
+}
+
+impl Held {
+    fn press(&mut self, code: KeyCode, repeat: bool, ui: &mut UiInput) -> bool {
+        if repeat && !self.keys.contains(&code) { return false; }
+        // Holding left or right continues to move a slider.
+        match code {
+            KeyCode::ArrowLeft | KeyCode::KeyA => ui.left = true,
+            KeyCode::ArrowRight | KeyCode::KeyD => ui.right = true,
+            _ => {}
+        }
+        self.keys.insert(code)
+    }
+
+    fn filter(&mut self, mut pad: PadState, locked: bool) -> PadState {
+        if locked {
+            self.keys.clear();
+            self.mouse_down = false;
+        }
+        let [x, y] = &mut pad.mv;
+        for (axis, blocked) in [x, y, &mut pad.spin, &mut pad.tilt].into_iter().zip(&mut self.blocked) {
+            // A stick can reverse between polls without reporting zero.
+            if locked || *axis * *blocked > 0.0 {
+                *blocked = *axis;
+                *axis = 0.0;
+            } else {
+                *blocked = 0.0;
+            }
+        }
+        pad
+    }
+}
+
 struct Demo {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -751,6 +866,7 @@ struct Demo {
     keep_in: bool,
     /// Primary, secondary and start again were pressed since the last frame.
     pressed: [bool; 3],
+    held: Held,
     skills: [bool; 3],
     pads: Pads,
     sound: Sound,
@@ -761,13 +877,11 @@ struct Demo {
     ui_in: UiInput,
     /// Where the mouse is in the window, in screen px.
     cursor: Option<[f32; 2]>,
-    mouse_down: bool,
     /// The game asked to close the window.
     quit: bool,
     instances: Vec<Instance>,
     solid: Vec<SpriteInstance>,
     effects: Vec<SpriteInstance>,
-    keys: HashSet<KeyCode>,
     center: [f32; 2],
     angle: f32,
     /// Degrees above the ground the camera looks down from.
@@ -858,17 +972,16 @@ impl App<'_> {
             play,
             keep_in,
             pressed: [false; 3],
+            held: Held::default(),
             skills: [false; 3],
             pads: Pads::new(),
             ui: Ui::default(),
             ui_in: UiInput::default(),
             cursor: None,
-            mouse_down: false,
             quit: false,
             instances: Vec::new(),
             solid: Vec::new(),
             effects: Vec::new(),
-            keys: HashSet::new(),
             angle: 0.0,
             tilt: self.args.tilt.unwrap_or(tilt),
             auto: tour,
@@ -892,17 +1005,19 @@ impl Demo {
         self.last = now;
         let frozen = !self.script && self.play.as_ref().is_some_and(|play| play.paused());
         let has_menu = !self.script && self.play.as_ref().is_some_and(|play| play.has_menu());
-        self.scene.update(if frozen { 0.0 } else { dt });
+        let control = policy(&mut self.play);
+        let locked = control.is_some_and(|p| !p.input);
+        if control.is_none_or(|p| p.ambient) { self.scene.update(if frozen { 0.0 } else { dt }); }
 
         // a gamepad does what the keys do, and both may be used at once
-        let pad = self.pads.poll();
-        let held = |k: KeyCode| self.keys.contains(&k) as i32 as f32;
+        let pad = self.held.filter(self.pads.poll(), locked);
+        let held = |k: KeyCode| self.held.keys.contains(&k) as i32 as f32;
         let (mx, my) = (
             (held(KeyCode::KeyD) + held(KeyCode::ArrowRight) - held(KeyCode::KeyA) - held(KeyCode::ArrowLeft) + pad.mv[0]).clamp(-1.0, 1.0),
             (held(KeyCode::KeyS) + held(KeyCode::ArrowDown) - held(KeyCode::KeyW) - held(KeyCode::ArrowUp) + pad.mv[1]).clamp(-1.0, 1.0),
         );
         let sprint = held(KeyCode::ShiftLeft) + held(KeyCode::ShiftRight) > 0.0;
-        let still = self.play.as_ref().is_some_and(|play| play.fixed_camera());
+        let still = locked || self.play.as_ref().is_some_and(|play| play.fixed_camera());
         let spin = if still { 0.0 } else { (held(KeyCode::KeyE) - held(KeyCode::KeyQ) + pad.spin).clamp(-1.0, 1.0) };
         if !still {
             self.tilt = (self.tilt + (held(KeyCode::KeyT) - held(KeyCode::KeyG) + pad.tilt).clamp(-1.0, 1.0) * 25.0 * dt).clamp(MIN_TILT, 90.0);
@@ -917,12 +1032,12 @@ impl Demo {
         ui_in.down |= pad.down;
         ui_in.left |= pad.left;
         ui_in.right |= pad.right;
-        ui_in.held = self.mouse_down;
+        ui_in.held = self.held.mouse_down;
         ui_in.dt = dt;
         ui_in.accept |= pad.primary;
         ui_in.back |= pad.restart;
-        let (squash, spacing) = tilted(self.tilt);
-        if self.keys.contains(&KeyCode::KeyN) {
+        let (squash, _) = tilted(self.tilt);
+        if self.held.keys.contains(&KeyCode::KeyN) {
             // a day in ten seconds while N is held
             self.scene.day = Some((self.scene.day.unwrap_or(0.75) + dt / 10.0).rem_euclid(1.0));
         }
@@ -930,8 +1045,12 @@ impl Demo {
             self.auto = false;
         }
         let [primary, secondary, again] = std::mem::take(&mut self.pressed);
+        let skip = locked && secondary && !self.script;
+        if locked {
+            ui_in = UiInput { dt, ..UiInput::default() };
+        }
         // start again: when asked, and when the game says it is lost
-        if !self.script && self.play.as_ref().is_some_and(|play| again || play.lost()) {
+        if control.is_none() && !self.script && self.play.as_ref().is_some_and(|play| again || play.lost()) {
             if let Ok(Setup { mut scene, play: Some(play), .. }) = make(args, assets) {
                 // the day goes on over a new start
                 (scene.day, scene.day_secs) = (self.scene.day.or(scene.day), if args.day.is_some() { 0.0 } else { scene.day_secs });
@@ -943,13 +1062,22 @@ impl Demo {
         if let Some(play) = &mut self.play {
             // the keys drive the player, as seen on screen, and the camera goes after them
             self.angle += spin * 1.5 * dt;
-            if self.script {
-                play.auto(&mut self.scene, assets, self.angle, dt);
-            } else if frozen {
-            } else {
-                play.update(&mut self.scene, assets, &Keys { mv: [mx, my], primary, secondary, sprint, skills }, self.angle, dt);
+            if !frozen && control.is_none_or(|p| p.gameplay) {
+                if self.script {
+                    play.auto(&mut self.scene, assets, self.angle, dt);
+                } else if locked {
+                    play.update(&mut self.scene, assets, &Keys::default(), self.angle, dt);
+                } else {
+                    play.update(&mut self.scene, assets, &Keys { mv: [mx, my], primary, secondary, sprint, skills }, self.angle, dt);
+                }
+            }
+            if !frozen && control.is_some() {
+                if let Some(end) = advance(play.as_mut(), &mut self.scene, assets, dt, skip) {
+                    if end != End::Cancelled { self.center = play.focus(); }
+                }
             }
             if self.audible {
+                self.sound.sync_score(play.sequence(), if frozen { 0. } else { 1. });
                 play.sound(&self.scene, &mut self.sound, self.angle);
                 self.sound.tick(dt);
             }
@@ -977,17 +1105,18 @@ impl Demo {
             self.center = keep_in(self.center, [w as f32, h as f32], self.angle, squash, self.scene.world);
         }
         let center = if self.play.is_some() { whole(self.center) } else { self.center };
-        let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash, shake: self.scene.shake.offset };
+        let base = Lens { center, angle: self.angle, tilt: self.tilt, shake: self.scene.shake.offset };
+        let picture = Picture::new(&mut self.play, &self.scene, assets, base, [w as f32, h as f32], top_first);
         let t0 = Instant::now();
-        let seen = self.scene.emit(assets, &cam, &Options { spacing, top_first }, &mut self.instances);
-        self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
+        let (seen, _) = picture.emit(&self.scene, assets, &mut self.instances, &mut self.solid, &mut self.effects);
         let build = t0.elapsed().as_secs_f32() * 1e3;
 
         // the game's UI, over the picture; the mouse is given in the picture's px
-        if let Some(play) = &mut self.play {
+        if policy(&mut self.play).is_some_and(|p| !p.hud) {
+            self.renderer.set_ui(&[]);
+        } else if let Some(play) = &mut self.play {
             ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / self.scale, (c[1] - corner[1]) / self.scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
-            self.ui.clear([w as f32, h as f32]);
-            self.ui.view = View { center, angle: self.angle, squash, rise: spacing };
+            picture.begin_ui(&mut self.ui);
             match play.ui(&mut self.ui, &if self.script { UiInput { dt, ..UiInput::default() } } else { ui_in }) {
                 Ask::Restart => self.pressed[2] = true,
                 Ask::Quit => self.quit = true,
@@ -1004,7 +1133,7 @@ impl Demo {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        self.renderer.draw(&globals(assets, &self.scene, &cam, self.lit, self.outline), &self.instances, &self.solid, &self.effects, Some((&view, self.scale < 1.0)));
+        self.renderer.draw(&globals(assets, &self.scene, &picture.cam, self.lit, self.outline), &self.instances, &self.solid, &self.effects, Some((&view, self.scale < 1.0)));
         self.renderer.queue.present(texture);
         self.frame += 1;
         if self.frame % 30 == 0 {
@@ -1103,13 +1232,13 @@ impl ApplicationHandler for App<'_> {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => demo.keys.clear(),
+            WindowEvent::Focused(false) => demo.held = Held::default(),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 demo.pressed[0] = true;
                 demo.ui_in.click = true;
-                demo.mouse_down = true;
+                demo.held.mouse_down = true;
             }
-            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => demo.mouse_down = false,
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => demo.held.mouse_down = false,
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => demo.skills[2] = true,
             WindowEvent::CursorMoved { position, .. } => {
                 demo.cursor = Some([position.x as f32, position.y as f32]);
@@ -1124,23 +1253,25 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 if event.state == ElementState::Released {
-                    demo.keys.remove(&code);
+                    demo.held.keys.remove(&code);
                     return;
                 }
-                // held down, these go on: a slider moves along
-                match code {
-                    KeyCode::ArrowLeft | KeyCode::KeyA => demo.ui_in.left = true,
-                    KeyCode::ArrowRight | KeyCode::KeyD => demo.ui_in.right = true,
-                    _ => {}
-                }
-                if !demo.keys.insert(code) {
-                    return;
-                }
+                if !demo.held.press(code, event.repeat, &mut demo.ui_in) { return; }
                 match code {
                     KeyCode::ArrowUp | KeyCode::KeyW => demo.ui_in.up = true,
                     KeyCode::ArrowDown | KeyCode::KeyS => demo.ui_in.down = true,
                     KeyCode::Enter | KeyCode::NumpadEnter => demo.ui_in.accept = true,
                     _ => {}
+                }
+                // Do not let other aliases for secondary (sprint, restart) skip a shot.
+                if policy(&mut demo.play).is_some_and(|p| !p.input) {
+                    match code {
+                        KeyCode::Space => demo.pressed[1] = true,
+                        KeyCode::KeyM => demo.sound.mute(!demo.sound.muted()),
+                        KeyCode::Escape if !demo.play.as_ref().is_some_and(|p| p.has_menu()) => event_loop.exit(),
+                        _ => {}
+                    }
+                    return;
                 }
                 let fixed = demo.play.as_ref().is_some_and(|play| play.fixed_camera());
                 match code {
@@ -1330,5 +1461,33 @@ pub fn main_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args)
     if let Err(e) = run_in(dir, title, help, needs_sprites, make) {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_controls_do_not_block_new_actions_after_a_shot() {
+        let mut held = Held::default();
+        let mut ui = UiInput::default();
+        assert!(held.press(KeyCode::KeyA, false, &mut ui));
+        held.mouse_down = true;
+        let pad = PadState { mv: [0., -1.], spin: 1., ..PadState::default() };
+        held.filter(pad, true);
+
+        let mut ui = UiInput::default();
+        assert!(!held.press(KeyCode::KeyA, true, &mut ui));
+        assert!(!ui.left && !held.mouse_down);
+        assert!(held.press(KeyCode::KeyJ, false, &mut ui));
+        let fresh = held.filter(PadState { primary: true, mv: [1., -0.8], ..pad }, false);
+        assert!(fresh.primary);
+        assert_eq!(fresh.mv, [1., 0.]);
+        assert_eq!(fresh.spin, 0.);
+        assert_eq!(held.filter(PadState { spin: -1., ..pad }, false).spin, -1.);
+        held.filter(PadState::default(), false);
+        assert_eq!(held.filter(pad, false).mv, pad.mv);
+        assert!(held.press(KeyCode::KeyA, false, &mut ui));
     }
 }
