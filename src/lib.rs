@@ -11,6 +11,7 @@
 //! - `pad`: gamepads.
 //! - `sound`: clips, music, and wind and rain that follow the scene's weather.
 //! - `ui`: rectangles, bars, text and menus in the picture's own pixels.
+//! - `cinematic`: direct the camera and actors in a running scene, with timed cues and a score.
 //! - `app`: a window, an off-screen benchmark and the picture comparison, to run a scene with.
 //!
 //! The engine knows no game. `src/main.rs` is its own viewer (the city and two test scenes); `examples/field` is
@@ -18,6 +19,7 @@
 
 pub mod app;
 pub mod assets;
+pub mod cinematic;
 pub mod collide;
 pub mod effects;
 pub mod files;

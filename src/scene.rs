@@ -28,6 +28,7 @@ pub struct Options {
     pub top_first: bool,
 }
 
+#[derive(Clone)]
 pub enum Motion {
     /// Stays where it is put. `Scene` keeps the still objects in a grid to find the ones in view, so one that is
     /// moved by hand afterwards needs `Scene::regrid`, or `Motion::Free` from the start.
@@ -125,6 +126,7 @@ pub struct Pusher {
     pub strength: f32,
 }
 
+#[derive(Clone)]
 pub struct Object {
     pub def: usize,
     pub paint: usize,
@@ -725,6 +727,12 @@ impl Scene {
 
     /// Writes the slices of every object in view into `out`. Returns how many objects were in view.
     pub fn emit(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>) -> usize {
+        self.emit_directed(assets, cam, opts, None, out)
+    }
+
+    /// Hide originals before drawing their temporary replacements. Moving a still
+    /// stack for a shot must not invalidate the world's spatial index.
+    pub fn emit_directed(&self, assets: &Assets, cam: &Camera, opts: &Options, shot: Option<&crate::cinematic::Frame>, out: &mut Vec<Instance>) -> usize {
         out.clear();
         let (cc, cs) = (cam.angle.cos(), cam.angle.sin());
         let mut seen = 0;
@@ -734,6 +742,7 @@ impl Scene {
         let mut near = self.near.borrow_mut();
         near.clear();
         match self.grid.as_ref().filter(|g| g.count == self.objects.len()) {
+            _ if shot.is_some_and(|f| f.hide_world) => {}
             Some(grid) => {
                 let reach = assets.defs.iter().map(|d| d.radius + 4.0 + 2.0 * d.top as f32 * opts.spacing.max(1.0)).fold(0.0, f32::max) * grid.scale + grid.alt;
                 let (hw, hh) = (cam.view[0] * 0.5 + reach + 16.0, (cam.view[1] * 0.5 + reach + 16.0) / cam.squash.max(0.05));
@@ -750,7 +759,9 @@ impl Scene {
             }
             None => near.extend(0..self.objects.len() as u32),
         }
-        for o in near.iter().map(|&n| &self.objects[n as usize]) {
+        // Originals and temporary stacks share the same screen bounds. Only
+        // originals use the grid, since a bound stack can move to another cell.
+        let mut draw = |o: &Object, time: f32, actor: Option<&crate::cinematic::Actor>| {
             let def = &assets.defs[o.def];
             let rel = [o.pos[0] - cam.center[0], o.pos[1] - cam.center[1]];
             let sx = rel[0] * cc - rel[1] * cs + cam.view[0] * 0.5 + cam.shake[0];
@@ -761,10 +772,23 @@ impl Scene {
             let tall = def.top as f32 * opts.spacing * o.scale.max(1.0) + o.alt + 8.0;
             let low = 3.0 + o.alt * SHADOW_SLOPE;
             if sx + r + low < 0.0 || sx - r > cam.view[0] || sy + r + low < 0.0 || sy - r - tall > cam.view[1] {
-                continue;
+                return;
             }
             seen += 1;
-            emit_object(def, o, self.time + o.phase, cam.angle, opts, out);
+            emit_object(def, o, time + o.phase, cam.angle, opts, actor, out);
+        };
+        for &index in near.iter() {
+            let index = index as usize;
+            if shot.is_some_and(|f| f.is_hidden(index)) { continue; }
+            draw(&self.objects[index], self.time, None);
+        }
+        if let Some(f) = shot {
+            for actor in &f.actors {
+                let o = &actor.object;
+                let Some(def) = assets.defs.get(o.def) else { continue };
+                if o.paint >= def.paints.len() { continue; }
+                draw(o, if actor.bound { self.time } else { f.time }, Some(actor));
+            }
         }
         seen
     }
@@ -791,9 +815,16 @@ struct Live<'a> {
     count: i32,
 }
 
-fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Options, out: &mut Vec<Instance>) {
+fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Options, actor: Option<&crate::cinematic::Actor>, out: &mut Vec<Instance>) {
     let paint = &def.paints[o.paint];
-    let body = frame(&paint.frames, t, def.fps);
+    let (body, t) = match actor.and_then(|a| a.frame) {
+        Some(i) => {
+            let i = i.min(paint.frames.len() - 1);
+            let at = if def.fps > 0.0 { i as f32 / def.fps } else { 0.0 };
+            (&paint.frames[i], at)
+        }
+        None => (frame(&paint.frames, t, def.fps), t),
+    };
     let turn = (o.turn + cam_angle) as f64;
     let (c, s) = (turn.cos() as f32, turn.sin() as f32);
     let (hw, hh) = ((def.w / 2) as f32, (def.h / 2) as f32);
@@ -882,6 +913,7 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
         (0..layers).for_each(&mut slice);
     }
 
+    if actor.is_some_and(|a| !a.shadow) { return; }
     // ground shadow: the footprint slice, drawn flat and below everything
     let sl = body.slices[(def.shadow_slice as usize).min(body.slices.len() - 1)];
     if sl.w > 0 {
