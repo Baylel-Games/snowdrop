@@ -263,6 +263,30 @@ pub struct Weather {
     pub fog: f32,
 }
 
+/// How light and fog fade out: in a few steps, with their edges broken up by a pattern.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Dither {
+    pub pattern: Pattern,
+    /// Steps of brightness from a light's middle to its edge: 2 to 16. Fewer looks more like a small palette.
+    pub steps: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pattern {
+    /// Random specks, fixed to the screen. Lamp halos on the ground stay smooth.
+    Noise,
+    /// An ordered 4 x 4 pattern (Bayer's), fixed to the ground.
+    Fine,
+    /// The same with 2 x 2: bolder, plainly a checkerboard.
+    Coarse,
+}
+
+impl Default for Dither {
+    fn default() -> Self {
+        Dither { pattern: Pattern::Noise, steps: 6.0 }
+    }
+}
+
 /// A number 0..1 for a whole-number place: the same integer arithmetic as `hash2` in light.wgsl.
 pub fn hash2(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
@@ -324,6 +348,7 @@ pub struct Scene {
     /// Lights standing in the world. Only the `render::MAX_LIGHTS` nearest the camera shine.
     pub lights: Vec<Light>,
     pub weather: Weather,
+    pub dither: Dither,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
     /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
@@ -463,6 +488,7 @@ impl Scene {
             day_secs: 0.0,
             lights: Vec::new(),
             weather: Weather::default(),
+            dither: Dither::default(),
             wind: Wind::default(),
             pushers: Vec::new(),
             pusher_object: None,

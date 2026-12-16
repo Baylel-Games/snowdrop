@@ -7,7 +7,7 @@ use crate::files;
 use crate::pad::Pads;
 use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::sound::Sound;
-use crate::scene::{Camera, Options, Scene};
+use crate::scene::{Camera, Options, Pattern, Scene};
 use crate::sprites;
 use crate::ui::{Ui, UiInput, View};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
@@ -57,6 +57,9 @@ pub const OPTIONS: &str = "\
   --day T           hold the time of day at T: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset. In a window N
                     runs the day forward
   --rain X          rain, 0 to 1; --fog X: fog, 0 to 1. In a window B goes through clear, rain, fog and both
+  --dither NAME     how light and fog fade: noise, fine (a 4 x 4 pattern) or coarse (2 x 2). In a window P goes
+                    through them. Without it the game decides
+  --light-steps N   steps of brightness in a light, 2 to 16
   --ui NAME         field: show this screen from the start, for pictures: title, pause, options,
                     controls, won or lost
   --pack FILE       write the assets, levels/ and music/ into one file for a browser build (see tools/build-web.js)
@@ -77,13 +80,13 @@ pub const OPTIONS: &str = "\
   --no-light        skip lighting and halos
   --assets DIR      folder written by tools/export.js and tools/make-sprites.js (default: the game's own, or assets)
 
-Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, B weather, M sound, L lighting, O outline, Esc quit.
+Window keys: WASD or arrows move, Q/E turn, 1-4 pixel size, 0 zoom out, Space auto camera, T/G tilt, N time of day, B weather, P dither, M sound, L lighting, O outline, Esc quit.
 Gamepad: left stick or d-pad moves, right stick turns and tilts the camera, A/X or the right trigger is the first
 action, B or a bumper the second, Y, a press of the right stick and the left trigger a game's three skills, Start
 starts again.
 In a game: WASD or arrows run (as seen on screen, however the camera is turned), J or the left mouse button and
 Space or Shift act, F or the right mouse button is a skill, Q/E turn the camera, which follows the player, R starts again.
-Where the camera is fixed (the field), Q and E are skills and R acts like Space. 1-4, 0, L, O and Esc as above.";
+Where the camera is fixed (the field), Q and E are skills and R acts like Space. 1-4, 0, L, O, P and Esc as above.";
 
 pub struct Args {
     pub bench: bool,
@@ -109,6 +112,8 @@ pub struct Args {
     pub ui: Option<String>,
     pub rain: Option<f32>,
     pub fog: Option<f32>,
+    pub dither: Option<Pattern>,
+    pub light_steps: Option<f32>,
     pub wav: Option<PathBuf>,
     pub video: Option<PathBuf>,
     pub mute: bool,
@@ -124,6 +129,19 @@ pub struct Args {
     pub save_level: Option<PathBuf>,
     /// `--pack FILE`: write the assets and levels/ into one pack for a browser build, and stop.
     pub pack: Option<PathBuf>,
+}
+
+impl Args {
+    /// What the flags say about the time of day, the weather and the light goes before what the scene says.
+    fn set_up(&self, scene: &mut Scene) {
+        if let Some(day) = self.day {
+            (scene.day, scene.day_secs) = (Some(day), 0.0);
+        }
+        scene.weather.rain = self.rain.unwrap_or(scene.weather.rain);
+        scene.weather.fog = self.fog.unwrap_or(scene.weather.fog);
+        scene.dither.pattern = self.dither.unwrap_or(scene.dither.pattern);
+        scene.dither.steps = self.light_steps.unwrap_or(scene.dither.steps);
+    }
 }
 
 /// The assets folder of a program that names none of its own.
@@ -162,6 +180,8 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
         ui: None,
         rain: None,
         fog: None,
+        dither: None,
+        light_steps: None,
         wav: None,
         video: None,
         mute: false,
@@ -201,6 +221,15 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
             "--day" => a.day = Some(value("--day")?.parse::<f32>().map_err(|_| "--day needs a number from 0 to 1")?.rem_euclid(1.0)),
             "--rain" => a.rain = Some(value("--rain")?.parse::<f32>().map_err(|_| "--rain needs a number from 0 to 1")?.clamp(0.0, 1.0)),
             "--fog" => a.fog = Some(value("--fog")?.parse::<f32>().map_err(|_| "--fog needs a number from 0 to 1")?.clamp(0.0, 1.0)),
+            "--dither" => {
+                a.dither = Some(match value("--dither")?.as_str() {
+                    "noise" => Pattern::Noise,
+                    "fine" => Pattern::Fine,
+                    "coarse" => Pattern::Coarse,
+                    _ => return Err("--dither needs noise, fine or coarse".to_string()),
+                })
+            }
+            "--light-steps" => a.light_steps = Some(value("--light-steps")?.parse::<f32>().map_err(|_| "--light-steps needs a number")?.clamp(2.0, 16.0)),
             "--scene" => a.scene = Some(value("--scene")?),
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
@@ -409,7 +438,7 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         lights,
         light_col,
         water: scene.meadow.as_ref().and_then(|m| m.stream).map_or([0.0; 4], |s| [s.y, s.swing, s.swing_len.max(1.0), s.half]),
-        weather: [scene.weather.rain.clamp(0.0, 1.0), scene.weather.fog.clamp(0.0, 1.0), 0.0, 0.0],
+        weather: [scene.weather.rain.clamp(0.0, 1.0), scene.weather.fog.clamp(0.0, 1.0), [0.0, 4.0, 2.0][scene.dither.pattern as usize], scene.dither.steps.clamp(2.0, 16.0)],
         view: [cam.view[0], cam.view[1], cam.squash, 0.0],
         cam: [cam.center[0], cam.center[1], cam.angle.cos(), cam.angle.sin()],
         shake: [cam.shake[0].round(), cam.shake[1].round(), 0.0, 0.0],
@@ -446,11 +475,7 @@ fn mean(v: &[f32]) -> f32 {
 
 fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let Setup { mut scene, mut play, tour: touring, keep_in: kept, tilt, .. } = make(args, assets)?;
-    if let Some(day) = args.day {
-        (scene.day, scene.day_secs) = (Some(day), 0.0);
-    }
-    scene.weather.rain = args.rain.unwrap_or(scene.weather.rain);
-    scene.weather.fog = args.fog.unwrap_or(scene.weather.fog);
+    args.set_up(&mut scene);
     let mut renderer = headless(assets, args.size)?;
     if args.fit {
         let want = (scene.world[0].ceil() as u32 + 64, (scene.world[1] * SQUASH).ceil() as u32 + 320);
@@ -815,11 +840,7 @@ impl App<'_> {
         println!("adapter: {} ({:?}), window format {:?}", info.name, info.backend, config.format);
         let renderer = Renderer::new(&adapter, device, queue, &self.assets, Some(config.format), (64, 64))?;
         let Setup { mut scene, play, tour, keep_in, scale, tilt } = (self.make)(&self.args, &self.assets)?;
-        if let Some(day) = self.args.day {
-            (scene.day, scene.day_secs) = (Some(day), 0.0);
-        }
-        scene.weather.rain = self.args.rain.unwrap_or(scene.weather.rain);
-        scene.weather.fog = self.args.fog.unwrap_or(scene.weather.fog);
+        self.args.set_up(&mut scene);
         let now = Instant::now();
         let mut sound = Sound::default();
         sound.mute(self.args.mute);
@@ -915,6 +936,7 @@ impl Demo {
                 // the day goes on over a new start
                 (scene.day, scene.day_secs) = (self.scene.day.or(scene.day), if args.day.is_some() { 0.0 } else { scene.day_secs });
                 scene.weather = self.scene.weather;
+                scene.dither = self.scene.dither;
                 (self.scene, self.play) = (scene, Some(play));
             }
         }
@@ -1151,6 +1173,14 @@ impl ApplicationHandler for App<'_> {
                         };
                     }
                     KeyCode::KeyM => demo.sound.mute(!demo.sound.muted()),
+                    KeyCode::KeyP => {
+                        let d = &mut demo.scene.dither;
+                        d.pattern = match d.pattern {
+                            Pattern::Noise => Pattern::Fine,
+                            Pattern::Fine => Pattern::Coarse,
+                            Pattern::Coarse => Pattern::Noise,
+                        };
+                    }
                     KeyCode::KeyL => demo.lit = !demo.lit,
                     KeyCode::KeyO => demo.outline = !demo.outline,
                     KeyCode::Digit1 => demo.scale = 1.0,

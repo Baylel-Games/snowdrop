@@ -134,6 +134,8 @@ example. Games decide when to save and how to restore; the field keeps only its 
   day takes six minutes; `--day T` holds a time, N in a window runs it forward.
 - **Water and weather.** A meadow can have a stream (the field's path fords one; it does not slow anybody).
   `--rain X` and `--fog X` (0 to 1), or B in a window, go through clear, rain, fog and both.
+  `--dither fine` or `coarse`, or P in a window, fades light, lamp glow and fog on the ground in a checkered
+  pattern instead of random specks, and `--light-steps N` sets how many steps a light has (`Scene::dither`).
 - **Fighters are sprite stacks.** `art/characters.html` draws the swordsman and the bandit as stacks, one object
   per animation; the game uses them when the assets have them and the flat sprites otherwise.
 - **Sound.** `src/sound.rs` (over [rodio](https://github.com/RustAudio/rodio)) plays short clips left and right, loops

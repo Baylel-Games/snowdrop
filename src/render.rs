@@ -85,7 +85,8 @@ pub struct Globals {
     pub view: [f32; 4],
     /// Camera centre x, y in the world, cos and sin of its turn.
     pub cam: [f32; 4],
-    /// Screen shake: whole px the picture is knocked aside this frame (x, y), then unused.
+    /// Screen shake: whole px the picture is knocked aside this frame (x, y), then how far the ground has moved across the
+    /// screen since the first frame, which `Renderer::draw` fills in.
     pub shake: [f32; 4],
     /// Light direction x, y on screen, outline on, lighting on.
     pub light: [f32; 4],
@@ -116,7 +117,7 @@ pub struct Globals {
     /// A stream across the meadow: the y it runs along, how far it swings either side, the px one swing takes, and
     /// half its width (0: no stream).
     pub water: [f32; 4],
-    /// Rain 0..1, fog 0..1, unused.
+    /// Rain 0..1, fog 0..1, the dither pattern's size (0: noise), steps of brightness in a light.
     pub weather: [f32; 4],
 }
 
@@ -161,6 +162,9 @@ struct Targets {
 }
 
 pub struct Renderer {
+    /// Where the camera looked in the last frame, and how far the ground has moved across the screen (`Globals::shake`).
+    looked_at: Option<[f32; 2]>,
+    moved: [f32; 2],
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     globals: wgpu::Buffer,
@@ -541,6 +545,8 @@ impl Renderer {
             samplers,
             targets,
             fx_drawn: false,
+            looked_at: None,
+            moved: [0.0; 2],
             ui,
             timing,
             max_size,
@@ -670,7 +676,16 @@ impl Renderer {
         &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
     ) {
         self.fx_drawn = !effects.is_empty();
-        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(globals));
+        // The dither pattern moves with the ground. How far that went is added up move by move, so that a camera that
+        // turns does so about the middle of the picture and not about a corner of the world far away.
+        let [x, y, c, s] = globals.cam;
+        let (dx, dy) = self.looked_at.map_or((0.0, 0.0), |[a, b]| (x - a, y - b));
+        self.looked_at = Some([x, y]);
+        self.moved[0] = (self.moved[0] + dx * c - dy * s).rem_euclid(1024.0);
+        self.moved[1] = (self.moved[1] + (dx * s + dy * c) * globals.view[2]).rem_euclid(1024.0);
+        let mut globals = *globals;
+        [globals.shake[2], globals.shake[3]] = self.moved;
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         if instances.len() > self.capacity {
             self.capacity = instances.len().next_power_of_two();
             self.instances = Self::instance_buffer(&self.device, self.capacity);

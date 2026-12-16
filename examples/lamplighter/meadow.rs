@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use susuki::assets::Assets;
 use susuki::collide::{Collider, Shape, World};
 use susuki::effects::Effects;
-use susuki::scene::{vnoise, Meadow, Motion, Object, Rng, Scene, Wind};
+use susuki::scene::{vnoise, Dither, Meadow, Motion, Object, Pattern, Rng, Scene, Wind};
 
 pub const WORLD: f32 = 1500.0;
 /// Px from the world's edge where the walls stand; a belt of trees hides them.
@@ -128,6 +128,8 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, World, Vec<usize>), S
     let mut scene = Scene::new(objects, [WORLD, WORLD], None, Effects::new(&assets.sprites));
     scene.wind = Wind { dir: [1.0, 0.3], strength: 0.4, gust_len: 340.0, gust_speed: 90.0 };
     scene.meadow = Some(meadow);
+    // the lanterns fade into the dark in a checkered pattern
+    scene.dither = Dither { pattern: Pattern::Fine, steps: 4.0 };
     scene.focus = START;
 
     let mut solid = World::from_scene(assets, &scene, 1.0).colliders;

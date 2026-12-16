@@ -11,7 +11,7 @@
 struct Globals {
   view: vec4<f32>,     // width, height, squash, unused
   cam: vec4<f32>,      // centre x, y, cos, sin of the camera turn
-  shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), unused
+  shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), how far the ground has moved
   light: vec4<f32>,    // light direction x, y on screen, outline on, lighting on
   ground: vec4<f32>,   // 0 flat colour / 1 city streets / 2 meadow; streets: pitch x, y; meadow: path swing, swing length, half width
   ground2: vec4<f32>,  // streets: block width, height; meadow: the yard's middle x, y and radius
@@ -26,7 +26,7 @@ struct Globals {
   lights: array<vec4<f32>, 16>,      // x, y in the world, radius, strength
   light_col: array<vec4<f32>, 16>,   // colour 0..1
   water: vec4<f32>,       // a stream: the y it runs along, its swing, the length of a swing, half its width (0: none)
-  weather: vec4<f32>,     // rain 0..1, fog 0..1
+  weather: vec4<f32>,     // rain 0..1, fog 0..1, dither pattern 0 noise / 2 coarse / 4 fine, steps in a light
 }
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var colour_tex: texture_2d<f32>;
@@ -45,6 +45,10 @@ const GLOW_K: u32 = 2u;
 const NEAR_GLOW: u32 = 4u;
 // A lamp is a few pixels, an effect sprite a few dozen: each of its pixels gives this share of a lamp pixel's light.
 const GLOW_GAIN: f32 = 0.4;
+// With an ordered dither: the steps in a lamp's glow on the ground, and how much of a step of light is pattern (1: all of
+// it, less leaves plain bands between).
+const GLOW_STEPS: f32 = 8.0;
+const MELT: f32 = 0.8;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -123,6 +127,17 @@ fn hash2(p: vec2<i32>) -> f32 {
   var h = (u32(p.x) * 0x9E3779B1u) ^ (u32(p.y) * 0x85EBCA77u);
   h ^= h >> 15u; h *= 0x2C1B3C6Du; h ^= h >> 12u; h *= 0x297A2D39u; h ^= h >> 15u;
   return f32(h & 0xFFFFu) / 65535.0;
+}
+// What breaks up the edge between two steps of light, glow or fog at a screen pixel: 0..1. Either random specks, or
+// Bayer's ordered pattern, which is fixed to the ground so that it does not slide over it when the camera moves.
+// Objects keep the specks: over art as detailed as a tree the pattern looks like a net.
+fn grain(p: vec2<f32>, ordered: bool) -> f32 {
+  if (!ordered) { return hash2(vec2<i32>(p)); }
+  let q = vec2<u32>(vec2<i32>(p - g.shake.xy + floor(g.shake.zw + 0.5)) + 4096);
+  let one = ((q.x ^ q.y) & 1u) * 2u + (q.y & 1u);                        // 2 x 2: 0 2 / 3 1, so half of it is a checkerboard
+  let two = (((q.x ^ q.y) >> 1u) & 1u) * 2u + ((q.y >> 1u) & 1u);
+  if (g.weather.z < 3.0) { return (f32(one) + 0.5) / 4.0; }
+  return (f32(one * 4u + two) + 0.5) / 16.0;
 }
 // Smooth noise 0..1 that changes over about `cell` px.
 fn vnoise(p: vec2<f32>, cell: f32) -> f32 {
@@ -322,6 +337,8 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   }
   let m = max(acc.r, max(acc.g, acc.b));
   let ground = floor_colour(pos.xy);
+  let ordered = g.weather.z > 0.5 && !object;
+  let speck = grain(pos.xy, ordered);
 
   var out = ground;
   if (object) {
@@ -331,7 +348,8 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
     out = vec3<f32>(6.0, 8.0, 14.0);
     if (m >= 3.0) { out = px(out + acc); }
   } else if (m >= 3.0) {
-    let a = floor(min(170.0, m * 1.5) + 0.5) / 255.0;                                  // a translucent glow over the ground
+    var a = floor(min(170.0, m * 1.5) + 0.5) / 255.0;                                  // a translucent glow over the ground
+    if (ordered) { a = floor(a * GLOW_STEPS + speck) / GLOW_STEPS; }
     out = px(acc / m * 255.0) * a + ground * (1.0 - a);
   } else if ((me.g & SHADOW) != 0u) {
     out = ground * (1.0 - 120.0 / 255.0);
@@ -354,7 +372,7 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
         let d = length(w - l.xy) / l.z;
         if (d >= 1.0) { continue; }
         // steps of brightness, not a smooth fade: the picture is pixel art
-        let a = floor((1.0 - d) * (1.0 - d) * l.w * 6.0 + 0.5 + (hash2(vec2<i32>(pos.xy)) - 0.5) * 0.6) / 6.0;
+        let a = floor((1.0 - d) * (1.0 - d) * l.w * g.weather.w + 0.5 + (speck - 0.5) * select(0.6, MELT, ordered)) / g.weather.w;
         lit_by += g.light_col[i].rgb * a;
         share += a;
       }
@@ -370,7 +388,7 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
     let w = world_at(pos.xy) - g.wind.xy * (t * 16.0);
     let n = vnoise(w, 110.0) * 0.6 + vnoise(w + vec2<f32>(t * 9.0, 0.0), 41.0) * 0.4;
     var a = g.weather.y * (0.2 + 1.1 * n);
-    a = floor(clamp(a, 0.0, 0.85) * 7.0 + hash2(vec2<i32>(pos.xy)) * 0.9) / 7.0;
+    a = floor(clamp(a, 0.0, 0.85) * 7.0 + speck * 0.9) / 7.0;
     var veil = vec3<f32>(172.0, 180.0, 188.0);
     if (g.grade_mul.w > 0.5) { veil = veil * g.grade_mul.rgb + g.grade_add.rgb; }
     out = mix(out, veil, select(a, a * 0.45, lamp));

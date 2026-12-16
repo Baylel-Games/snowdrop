@@ -84,7 +84,7 @@ What the window's keys do in a game (`Keys` in `src/app.rs`):
 | Q, E | `skills[0]`, `skills[1]`, only if `Play::fixed_camera` is true. Otherwise they turn the camera |
 | R | Starts again. With `fixed_camera` it is `secondary`: offer a restart in a menu, with `Ask::Restart` |
 | Esc | `UiInput::back` if `Play::has_menu` is true. Otherwise it quits |
-| N, B, M, L, O, 0 to 4 | Not the game's: time of day, weather, sound, light, outlines, pixel size |
+| N, B, P, M, L, O, 0 to 4 | Not the game's: time of day, weather, dither, sound, light, outlines, pixel size |
 
 New objects are drawn in a page like `art/field-objects.html`:
 
@@ -109,7 +109,9 @@ A lamp in the art (`emissive`) always glows. One that can be put out needs a sec
 - Only the 16 lights nearest the camera shine, and only as much as it is dark: their `strength` is
   multiplied by the sky's `dark`, 0 at noon, 0.35 at sunset, 1 at night. For a full light at dusk use `1.0 / dark`.
   Most of a light falls in the inner half of its `radius`.
-- Starting again keeps the old scene's time of day and weather. If they are part of the game, set `Scene::day` every
+- `Scene::dither` chooses how light, lamp glow and fog fade on the ground: `Pattern::Noise` (the default), `Fine` or `Coarse`,
+  and the number of `steps` in a light (6; 4 shows the pattern more). Try it with `--dither fine --light-steps 4`.
+- Starting again keeps the old scene's time of day, weather and dither. If they are part of the game, set `Scene::day` every
   frame in `update` and leave `day_secs` at 0.
 - Trees hide what stands up to about 190 px behind them at the field's tilt. Keep what must be seen clear, and add the player to
   `Scene::pushers` every frame: what covers a pusher turns see-through.
